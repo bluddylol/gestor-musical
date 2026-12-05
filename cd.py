@@ -1573,8 +1573,9 @@ def render_caja_3d(
           color: #f8fafc;
         }}
         .drawer-body {{
-          padding: 12px 15px 16px;
+          padding: 12px 14px 16px;
           overflow-y: auto;
+          overflow-x: hidden;
           flex: 1;
           display: flex;
           flex-direction: column;
@@ -1640,25 +1641,29 @@ def render_caja_3d(
         }}
         .gal-grid {{
           display: grid;
-          grid-template-columns: repeat(2, 1fr);
-          gap: 7px;
-          max-height: 220px;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 8px;
+          max-height: 260px;
           overflow-y: auto;
+          overflow-x: hidden;
           padding-right: 2px;
+          width: 100%;
         }}
         .gal-card {{
-          background: rgba(15, 23, 42, 0.8);
+          background: rgba(15, 23, 42, 0.85);
           border: 1px solid rgba(255, 255, 255, 0.1);
           border-radius: 8px;
-          padding: 5px;
+          padding: 6px;
           display: flex;
           flex-direction: column;
-          gap: 4px;
+          gap: 5px;
+          min-width: 0;
         }}
         .gal-card img {{
+          display: block;
           width: 100%;
           aspect-ratio: 1 / 1;
-          object-fit: cover;
+          object-fit: contain;
           border-radius: 5px;
           background: #0b0f19;
         }}
@@ -1671,17 +1676,23 @@ def render_caja_3d(
         }}
         .gal-btns {{
           display: grid;
-          grid-template-columns: 1fr 1fr;
+          grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
           gap: 4px;
+          width: 100%;
         }}
         .mini-btn {{
           background: rgba(30, 41, 59, 0.95);
           border: 1px solid rgba(255, 255, 255, 0.14);
           color: #e2e8f0;
           border-radius: 5px;
-          padding: 3px 4px;
-          font-size: 10px;
+          padding: 4px 2px;
+          font-size: 9.5px;
+          line-height: 1.15;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
           cursor: pointer;
+          min-width: 0;
         }}
         .mini-btn:hover {{
           background: rgba(59, 130, 246, 0.45);
@@ -2891,13 +2902,21 @@ def mostrar_detalles(idx):
                         opciones_pool.append(im)
 
                 if opciones_pool:
+                    st.markdown(
+                        "<style>"
+                        ".gal-edit-col img { aspect-ratio: 1 / 1; object-fit: contain; background: #0b101b; border-radius: 6px; }"
+                        "</style>",
+                        unsafe_allow_html=True,
+                    )
                     col_frente, col_trasera = st.columns(2)
 
                     with col_frente:
                         st.markdown("**🖼️ Portada (frente)**")
-                        with st.container(height=310, border=True):
+                        with st.container(height=320, border=True):
                             for p_i, op in enumerate(opciones_pool):
+                                st.markdown("<div class='gal-edit-col'>", unsafe_allow_html=True)
                                 st.image(op["url"], use_container_width=True)
+                                st.markdown("</div>", unsafe_allow_html=True)
                                 st.caption(op["etiqueta"])
                                 es_f = st.session_state[key_3d_frente] == op["url"]
                                 if st.button(
@@ -2912,9 +2931,11 @@ def mostrar_detalles(idx):
 
                     with col_trasera:
                         st.markdown("**🔙 Cara trasera / lomos**")
-                        with st.container(height=310, border=True):
+                        with st.container(height=320, border=True):
                             for p_i, op in enumerate(opciones_pool):
+                                st.markdown("<div class='gal-edit-col'>", unsafe_allow_html=True)
                                 st.image(op["url"], use_container_width=True)
+                                st.markdown("</div>", unsafe_allow_html=True)
                                 st.caption(op["etiqueta"])
                                 es_b = st.session_state[key_3d_atras] == op["url"]
                                 if st.button(
