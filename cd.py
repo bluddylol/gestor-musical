@@ -703,7 +703,7 @@ def mostrar_ficha(release_id, basica=True, mi_matriz=""):
     st.write(f"**Precio más bajo en Discogs:** {texto_precio(d['precio'])}{extra}")
     if d["codigos"]:
         with st.expander("Códigos de matriz / SID / IFPI (grabados en el disco)",
-                         expanded=(not basica) or bool(str(mi_matriz).strip())):
+                         expanded=False):
             st.code("\n".join(d["codigos"]))
     if str(mi_matriz).strip():
         hits, miss = coincidencias_matriz(mi_matriz, d["codigos"])
@@ -1159,6 +1159,8 @@ def aplicar_filtros_y_orden(
         return work.sort_values("_k", ascending=asc, na_position="last", kind="mergesort").drop(columns=["_k"])
 
     return filtrado
+
+
 def _extraer_anio_num(val):
     m = re.search(r"(\d{4})", str(val or ""))
     return int(m.group(1)) if m else None
@@ -1176,6 +1178,7 @@ def _contar_canciones_discogs(release_id):
     tracks = rel.get("tracklist") or []
     cnt = sum(1 for t in tracks if str(t.get("type_", "track")).lower() != "heading")
     return cnt if cnt > 0 else (len(tracks) or None)
+
 
 def _reducir_imagen(contenido, max_lado=800, calidad=82):
     """Redimensiona y recomprime a JPEG para que el HTML de la caja 3D pese poco. Devuelve None si no puede."""
@@ -3061,6 +3064,7 @@ def _activar_clic_en_portadas():
         height=0,
     )
 
+
 def pagina_coleccion():
     col_tit, col_vista = st.columns([3, 1], vertical_alignment="center")
     with col_tit:
@@ -3342,6 +3346,7 @@ def pagina_wishlist():
                             st.rerun()
                         else:
                             st.warning("Escribe al menos el artista o el álbum.")
+
 
 def pagina_estadisticas():
     st.header("Análisis de tu Colección")
