@@ -1439,17 +1439,33 @@ def render_caja_3d(
         }}
         #controls {{
           position: absolute;
-          bottom: 10px;
-          left: 10px;
-          right: 10px;
+          bottom: 8px;
+          left: 8px;
+          right: 8px;
           display: flex;
           justify-content: space-between;
           align-items: center;
-          gap: 6px;
+          gap: 5px;
           flex-wrap: wrap;
           pointer-events: none;
           z-index: 15;
           transition: right 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+        }}
+        @media (max-width: 480px) {{
+          #controls {{
+            justify-content: center;
+          }}
+          .btn-group {{
+            justify-content: center;
+            gap: 4px;
+          }}
+          .pill {{
+            padding: 3px 7px;
+            font-size: 10px;
+          }}
+          .hint {{
+            display: none;
+          }}
         }}
         #wrap.is-fs.drawer-open #controls {{
           right: 356px;
@@ -2314,9 +2330,9 @@ def render_caja_3d(
           let pseudoFs = false;
           function getEffectiveCameraZ(baseDist, wPx, hPx) {{
             const aspect = wPx / Math.max(hPx, 1);
-            // En pantalla vertical (retrato en teléfono), alejar proporcionalmente la cámara para que la caja quepa entera sin recortarse
-            if (aspect < 0.95) {{
-              return Math.min(9.5, baseDist / Math.max(aspect * 1.12, 0.52));
+            // Si el contenedor es más alto que ancho (retrato en pantalla completa) o muy angosto, alejar proporcionalmente la cámara
+            if (aspect < 1.05) {{
+              return Math.min(9.5, baseDist / Math.max(aspect * 1.05, 0.50));
             }}
             return baseDist;
           }}
@@ -2546,8 +2562,9 @@ def mostrar_detalles(idx):
                 st.rerun()
         with c_pos:
             st.markdown(
-                f"<div style='text-align:center;font-size:0.85rem;color:#9ca3af;'>"
-                f"Álbum <b>{pos_actual + 1}</b> de <b>{total_vis}</b> · Usa <b>←</b> y <b>→</b> para navegar</div>",
+                f"<div class='ficha-nav-counter' style='text-align:center;font-size:0.82rem;color:#9ca3af;line-height:1.25;'>"
+                f"Álbum <b>{pos_actual + 1}</b> de <b>{total_vis}</b>"
+                f"<span class='hide-mobile-hint'> · Usa <b>←</b> y <b>→</b> para navegar</span></div>",
                 unsafe_allow_html=True,
             )
         with c_next:
@@ -3722,34 +3739,59 @@ st.markdown(
           min-width: 0 !important;
           flex: unset !important;
         }
-        /* En la ficha modal: botones Anterior / Siguiente lado a lado y más compactos */
-        [data-testid="stDialog"] [data-testid="stHorizontalBlock"]:first-of-type {
-          display: grid !important;
-          grid-template-columns: 1fr 1.4fr 1fr !important;
-          gap: 0.35rem !important;
-          align-items: center !important;
-        }
-        [data-testid="stDialog"] [data-testid="stHorizontalBlock"]:first-of-type > [data-testid="stColumn"] {
-          width: 100% !important;
-          min-width: 0 !important;
-        }
-        [data-testid="stDialog"] [data-testid="stHorizontalBlock"]:first-of-type button {
-          padding: 0.25rem 0.4rem !important;
-          font-size: 0.78rem !important;
-          min-height: 2rem !important;
-        }
+        /* En la ficha modal: apilar visor 3D arriba y datos abajo a ancho completo, pero dejar los botones de navegación en fila compacta */
         [data-testid="stDialog"] [role="dialog"] {
           width: 96vw !important;
           max-width: 96vw !important;
           padding: 0.85rem 0.75rem !important;
         }
+        [data-testid="stDialog"] [data-testid="stHorizontalBlock"]:has([data-testid="stIframe"]) {
+          display: flex !important;
+          flex-direction: column !important;
+          gap: 0.75rem !important;
+        }
+        [data-testid="stDialog"] [data-testid="stHorizontalBlock"]:has([data-testid="stIframe"]) > [data-testid="stColumn"] {
+          width: 100% !important;
+          max-width: 100% !important;
+          flex: 1 1 100% !important;
+        }
+        /* Barra de navegación Anterior / Álbum X de Y / Siguiente en una sola línea */
+        [data-testid="stDialog"] [data-testid="stHorizontalBlock"]:has(.ficha-nav-counter) {
+          display: grid !important;
+          grid-template-columns: auto 1fr auto !important;
+          gap: 0.4rem !important;
+          align-items: center !important;
+        }
+        [data-testid="stDialog"] [data-testid="stHorizontalBlock"]:has(.ficha-nav-counter) > [data-testid="stColumn"] {
+          width: auto !important;
+          min-width: 0 !important;
+        }
+        [data-testid="stDialog"] [data-testid="stHorizontalBlock"]:has(.ficha-nav-counter) button {
+          padding: 0.25rem 0.55rem !important;
+          font-size: 0.78rem !important;
+          min-height: 2rem !important;
+          white-space: nowrap !important;
+        }
+        /* Enlaces Discogs / YouTube lado a lado en móvil */
+        [data-testid="stDialog"] [data-testid="stHorizontalBlock"]:has([data-testid="stLinkButton"]) {
+          display: grid !important;
+          grid-template-columns: 1fr 1fr !important;
+          gap: 0.45rem !important;
+        }
+        [data-testid="stDialog"] [data-testid="stHorizontalBlock"]:has([data-testid="stLinkButton"]) > [data-testid="stColumn"] {
+          width: 100% !important;
+          min-width: 0 !important;
+        }
         [data-testid="stDialog"] h2 {
-          font-size: 1.3rem !important;
-          margin-bottom: 0.15rem !important;
+          font-size: 1.35rem !important;
+          margin-bottom: 0.1rem !important;
         }
         [data-testid="stDialog"] h3 {
           font-size: 1.02rem !important;
           margin-top: 0 !important;
+        }
+        .hide-mobile-hint {
+          display: none !important;
         }
       }
 
