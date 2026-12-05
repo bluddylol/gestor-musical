@@ -202,7 +202,7 @@ def cargar_datos(archivo, columnas):
         )
     if "Lomo_3D_Pct" in df.columns:
         df["Lomo_3D_Pct"] = df["Lomo_3D_Pct"].apply(
-            lambda v: str(v).strip() if str(v).strip() else "6.5"
+            lambda v: str(v).strip() if str(v).strip() else "4.3"
         )
     defaults_3d = {
         "Vel_3D": "1.0",
@@ -274,7 +274,7 @@ def _aplicar_guardado_3d_desde_url():
             frente_u = str(payload.get("frente_url", "") or "").strip()
             atras_u = str(payload.get("atras_url", "") or "").strip()
             lomo_on = bool(payload.get("lomo_on", True))
-            lomo_pct = float(payload.get("lomo_pct", 6.5))
+            lomo_pct = float(payload.get("lomo_pct", 4.3))
             vel = float(payload.get("vel", 1.0))
             ang_y = float(payload.get("ang_y", -20.0))
             ang_x = float(payload.get("ang_x", 5.0))
@@ -1398,7 +1398,7 @@ def render_caja_3d(
     formato="",
     portada_url="",
     reverso_url="",
-    spine_frac=0.065,
+    spine_frac=0.043,
     usar_lomos_reverso=True,
     vel_giro=1.0,
     ang_y_deg=-20.0,
@@ -1862,9 +1862,9 @@ def render_caja_3d(
               <div class="ctrl-row">
                 <div class="ctrl-label">
                   <span>Recorte por lomo</span>
-                  <span id="valLomoPct">6.5%</span>
+                  <span id="valLomoPct">4.3%</span>
                 </div>
-                <input type="range" id="rngLomoPct" min="0" max="15" step="0.5" />
+                <input type="range" id="rngLomoPct" min="0" max="15" step="0.1" />
               </div>
             </div>
 
@@ -2022,7 +2022,7 @@ def render_caja_3d(
           // Vinilo LP estándar = 315 x 315 x 5 mm
           const wMm = isVinyl ? 315.0 : 142.0;
           const hMm = isVinyl ? 315.0 : 125.0;
-          const dMm = isVinyl ? 5.0 : 10.0;
+          const dMm = (isVinyl ? 5.0 : 10.0) * {escala_lomo_val};
           const baseWidth = 2.35;
           const w = baseWidth;
           const h = baseWidth * (hMm / wMm);
@@ -2381,7 +2381,7 @@ def render_caja_3d(
 
           btnResetFs.addEventListener("click", () => {{
             useSpineFromBack = true;
-            spineFracCfg = 0.065;
+            spineFracCfg = 0.043;
             spinSpeedMult = 1.0;
             applyBrightness(1.15);
             initYaw = (-20 * Math.PI) / 180.0;
@@ -2774,7 +2774,7 @@ def mostrar_detalles(idx):
     frente_csv = str(disco.get("Portada_3D_Frente", "") or "").strip()
     atras_csv = str(disco.get("Portada_3D_Atras", "") or "").strip()
     lomo_on_csv = str(disco.get("Lomo_3D_Activo", "1") or "1").strip().lower() not in ("0", "false", "no")
-    lomo_pct_csv = _leer_float_col("Lomo_3D_Pct", 6.5)
+    lomo_pct_csv = _leer_float_col("Lomo_3D_Pct", 4.3)
     vel_csv = _leer_float_col("Vel_3D", 1.0)
     ang_y_csv = _leer_float_col("Ang_Y_3D", -20.0)
     ang_x_csv = _leer_float_col("Ang_X_3D", 5.0)
@@ -2819,7 +2819,7 @@ def mostrar_detalles(idx):
         val_atras = st.session_state.get(key_3d_atras, "")
         df_col.loc[idx, "Portada_3D_Atras"] = val_atras if val_atras else "__NONE__"
         df_col.loc[idx, "Lomo_3D_Activo"] = "1" if st.session_state.get(key_3d_lomo_on, True) else "0"
-        df_col.loc[idx, "Lomo_3D_Pct"] = str(st.session_state.get(key_3d_lomo_pct, 6.5))
+        df_col.loc[idx, "Lomo_3D_Pct"] = str(st.session_state.get(key_3d_lomo_pct, 4.3))
         df_col.loc[idx, "Vel_3D"] = str(st.session_state.get(key_3d_vel, 1.0))
         df_col.loc[idx, "Ang_Y_3D"] = str(st.session_state.get(key_3d_ang_y, -20.0))
         df_col.loc[idx, "Ang_X_3D"] = str(st.session_state.get(key_3d_ang_x, 5.0))
@@ -3068,7 +3068,7 @@ def mostrar_detalles(idx):
                     min_value=0.0,
                     max_value=15.0,
                     value=float(st.session_state[key_3d_lomo_pct]),
-                    step=0.5,
+                    step=0.1,
                     key=key_3d_lomo_pct,
                     disabled=not st.session_state[key_3d_lomo_on],
                     on_change=_guardar_estado_3d,
@@ -3140,7 +3140,7 @@ def mostrar_detalles(idx):
                     st.session_state[key_3d_brillo] = 1.15
                     st.session_state[key_3d_giro_ini] = True
                     st.session_state[key_3d_lomo_on] = True
-                    st.session_state[key_3d_lomo_pct] = 6.5
+                    st.session_state[key_3d_lomo_pct] = 4.3
                     _guardar_estado_3d()
                     st.rerun()
 
