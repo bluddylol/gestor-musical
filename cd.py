@@ -1211,7 +1211,7 @@ def _contar_canciones_discogs(release_id):
     return cnt if cnt > 0 else (len(tracks) or None)
 
 
-def _reducir_imagen(contenido, max_lado=800, calidad=82):
+def _reducir_imagen(contenido, max_lado=1400, calidad=92):
     """Redimensiona y recomprime a JPEG para que el HTML de la caja 3D pese poco. Devuelve None si no puede."""
     try:
         from PIL import Image
@@ -2030,8 +2030,8 @@ def render_caja_3d(
 
           function makeCoverCanvas(labelText, subText, bg1, bg2) {{
             const c = document.createElement("canvas");
-            const cw = Math.round(512 * (wMm / hMm));
-            const ch = 512;
+            const cw = Math.round(1024 * (wMm / hMm));
+            const ch = 1024;
             c.width = cw;
             c.height = ch;
             const ctx = c.getContext("2d");
@@ -2041,34 +2041,38 @@ def render_caja_3d(
             ctx.fillStyle = grad;
             ctx.fillRect(0, 0, cw, ch);
             ctx.strokeStyle = "rgba(255,255,255,0.18)";
-            ctx.lineWidth = 8;
-            ctx.strokeRect(18, 18, cw - 36, ch - 36);
+            ctx.lineWidth = 16;
+            ctx.strokeRect(36, 36, cw - 72, ch - 72);
             ctx.fillStyle = "#f8fafc";
-            ctx.font = "bold 30px sans-serif";
+            ctx.font = "bold 60px sans-serif";
             ctx.textAlign = "center";
-            ctx.fillText(labelText.slice(0, 24), cw / 2, 230);
+            ctx.fillText(labelText.slice(0, 24), cw / 2, 460);
             ctx.fillStyle = "#cbd5e1";
-            ctx.font = "20px sans-serif";
-            ctx.fillText(subText.slice(0, 28), cw / 2, 272);
-            return new THREE.CanvasTexture(c);
+            ctx.font = "40px sans-serif";
+            ctx.fillText(subText.slice(0, 28), cw / 2, 544);
+            const tex = new THREE.CanvasTexture(c);
+            tex.colorSpace = THREE.SRGBColorSpace;
+            return tex;
           }}
 
           function makeSpineCanvas(title, artist) {{
             const c = document.createElement("canvas");
-            c.width = 128;
-            c.height = 512;
+            c.width = 256;
+            c.height = 1024;
             const ctx = c.getContext("2d");
             ctx.fillStyle = "#1e293b";
-            ctx.fillRect(0, 0, 128, 512);
+            ctx.fillRect(0, 0, 256, 1024);
             ctx.save();
-            ctx.translate(64, 256);
+            ctx.translate(128, 512);
             ctx.rotate(-Math.PI / 2);
             ctx.fillStyle = "#f8fafc";
-            ctx.font = "bold 22px sans-serif";
+            ctx.font = "bold 44px sans-serif";
             ctx.textAlign = "center";
-            ctx.fillText(`${{artist}} - ${{title}}`.slice(0, 38), 0, 8);
+            ctx.fillText(`${{artist}} - ${{title}}`.slice(0, 38), 0, 16);
             ctx.restore();
-            return new THREE.CanvasTexture(c);
+            const tex = new THREE.CanvasTexture(c);
+            tex.colorSpace = THREE.SRGBColorSpace;
+            return tex;
           }}
 
           const defaultFrontTex = makeCoverCanvas(albumTitle, artistName, "#1e293b", "#0f172a");
@@ -2095,7 +2099,7 @@ def render_caja_3d(
             const shellMat = new THREE.MeshPhysicalMaterial({{
               color: 0xffffff,
               transparent: true,
-              opacity: 0.13,
+              opacity: 0.08,
               roughness: 0.08,
               metalness: 0.05,
               clearcoat: 1.0,
@@ -2105,6 +2109,7 @@ def render_caja_3d(
             caseGroup.add(shellMesh);
           }}
 
+          const maxAniso = renderer.capabilities.getMaxAnisotropy();
           const texLoader = new THREE.TextureLoader();
           texLoader.setCrossOrigin("anonymous");
 
@@ -2121,6 +2126,7 @@ def render_caja_3d(
             if (useSpineFromBack && spineFracCfg > 0.0) {{
               const f = Math.max(0.0, Math.min(0.22, spineFracCfg));
               const backTexCenter = currentBackTex.clone();
+              backTexCenter.anisotropy = maxAniso;
               backTexCenter.needsUpdate = true;
               backTexCenter.repeat.set(1 - 2 * f, 1);
               backTexCenter.offset.set(f, 0);
@@ -2128,6 +2134,7 @@ def render_caja_3d(
               backMat.needsUpdate = true;
 
               const leftEdgeTex = currentBackTex.clone();
+              leftEdgeTex.anisotropy = maxAniso;
               leftEdgeTex.needsUpdate = true;
               leftEdgeTex.repeat.set(f, 1);
               leftEdgeTex.offset.set(0, 0);
@@ -2135,6 +2142,7 @@ def render_caja_3d(
               spineRightMat.needsUpdate = true;
 
               const rightEdgeTex = currentBackTex.clone();
+              rightEdgeTex.anisotropy = maxAniso;
               rightEdgeTex.needsUpdate = true;
               rightEdgeTex.repeat.set(f, 1);
               rightEdgeTex.offset.set(1 - f, 0);
@@ -2142,6 +2150,7 @@ def render_caja_3d(
               spineLeftMat.needsUpdate = true;
             }} else {{
               const fullBack = currentBackTex.clone();
+              fullBack.anisotropy = maxAniso;
               fullBack.needsUpdate = true;
               fullBack.repeat.set(1, 1);
               fullBack.offset.set(0, 0);
@@ -2164,7 +2173,9 @@ def render_caja_3d(
             texLoader.load(
               srcUrl,
               (tex) => {{
+                tex.anisotropy = maxAniso;
                 tex.colorSpace = THREE.SRGBColorSpace;
+                tex.needsUpdate = true;
                 frontMat.map = tex;
                 frontMat.needsUpdate = true;
               }},
@@ -2182,7 +2193,9 @@ def render_caja_3d(
             texLoader.load(
               srcUrl,
               (tex) => {{
+                tex.anisotropy = maxAniso;
                 tex.colorSpace = THREE.SRGBColorSpace;
+                tex.needsUpdate = true;
                 currentBackTex = tex;
                 applyBackAndSpineMapping();
               }},
