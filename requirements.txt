@@ -1,0 +1,1 @@
+streamlit, pandas, requests, openpyxl, fpdf2, Pillow, google-generativeai
