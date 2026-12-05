@@ -1256,8 +1256,8 @@ def descargar_imagen_data_uri(url):
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
-def buscar_versiones_cd_discogs(artista, album, discogs_id=""):
-    """Devuelve lista de versiones en CD de Discogs (Master + ediciones CD) con id y etiqueta."""
+def buscar_ediciones_discogs_ficha(artista, album, discogs_id="", formato=""):
+    """Devuelve lista de ediciones/prensajes de Discogs (edición guardada, master y releases) para elegir fotos."""
     versiones = []
     vistos = set()
 
@@ -1275,7 +1275,9 @@ def buscar_versiones_cd_discogs(artista, album, discogs_id=""):
             anio = rel_guardado.get("year", "s/a")
             sellos = ", ".join(sorted({s["name"] for s in (rel_guardado.get("labels") or []) if s.get("name")}))
             catno = ", ".join(sorted({s["catno"] for s in (rel_guardado.get("labels") or []) if s.get("catno")}))
-            _add_ver(d_id, f"⭐ Tu edición guardada ({anio} · {pais} · {sellos} {catno})".strip())
+            fmts_g = ", ".join([f.get("name", "") for f in (rel_guardado.get("formats") or []) if f.get("name")])
+            extra_g = f" · {fmts_g}" if fmts_g else ""
+            _add_ver(d_id, f"⭐ Tu edición guardada ({anio} · {pais}{extra_g} · {sellos} {catno})".strip())
         except DiscogsError:
             _add_ver(d_id, f"⭐ Tu edición guardada (ID {d_id})")
 
@@ -1293,12 +1295,24 @@ def buscar_versiones_cd_discogs(artista, album, discogs_id=""):
         except DiscogsError:
             pass
 
+        fmt_low = str(formato or "").lower()
+        fmt_param = ""
+        if "vinyl" in fmt_low or "vinilo" in fmt_low or "lp" in fmt_low:
+            fmt_param = "Vinyl"
+        elif "cd" in fmt_low:
+            fmt_param = "CD"
+        elif "cassette" in fmt_low:
+            fmt_param = "Cassette"
+
+        params_busq = {"type": "release", "q": q, "per_page": 25}
+        if fmt_param:
+            params_busq["format"] = fmt_param
+
         try:
-            res_cd = discogs_get(
-                "/database/search",
-                {"type": "release", "format": "CD", "q": q, "per_page": 15},
-            ).get("results", [])
-            for r in res_cd:
+            res_ed = discogs_get("/database/search", params_busq).get("results", [])
+            if not res_ed and fmt_param:
+                res_ed = discogs_get("/database/search", {"type": "release", "q": q, "per_page": 25}).get("results", [])
+            for r in res_ed:
                 rid = r.get("id")
                 sello = ", ".join((r.get("label") or [])[:1])
                 fmt = ", ".join((r.get("format") or [])[:2])
@@ -2726,18 +2740,50 @@ def mostrar_detalles(idx):
         if st.session_state.get(key_3d_guardado):
             st.success(st.session_state.pop(key_3d_guardado))
 
+        versiones_ficha = buscar_ediciones_discogs_ficha(
+            artista=disco.get("Artista", ""),
+            album=disco.get("Álbum", ""),
+            discogs_id=disco.get("Discogs_ID", ""),
+            formato=disco.get("Formato", ""),
+        )
+        d_id_fs = str(disco.get("Discogs_ID", "") or "").strip()
+        if versiones_ficha:
+            c_ed_f1, c_ed_f2 = st.columns([3.3, 1.3], vertical_alignment="bottom")
+            with c_ed_f1:
+                idx_ver_ficha = st.selectbox(
+                    "💿 Edición / Prensaje para fotos y modelo 3D",
+                    range(len(versiones_ficha)),
+                    format_func=lambda k: versiones_ficha[k]["etiqueta"],
+                    key=f"ver_ed_ficha_{idx}",
+                )
+            d_id_fs = versiones_ficha[idx_ver_ficha]["id"]
+            fotos_ed_ficha = obtener_imagenes_release_discogs(d_id_fs)
+            with c_ed_f2:
+                if st.button(
+                    "🖼️ Usar fotos de edición",
+                    key=f"btn_use_ed_ficha_{idx}",
+                    use_container_width=True,
+                    disabled=not fotos_ed_ficha,
+                    help="Carga la portada y contraportada de esta edición en el modelo 3D",
+                ):
+                    st.session_state[key_3d_frente] = fotos_ed_ficha[0]["url"]
+                    st.session_state[key_3d_atras] = fotos_ed_ficha[1]["url"] if len(fotos_ed_ficha) >= 2 else ""
+                    _guardar_estado_3d()
+                    st.session_state[key_3d_guardado] = "Fotos del modelo 3D actualizadas según la edición elegida."
+                    st.rerun()
+        else:
+            fotos_ed_ficha = obtener_imagenes_release_discogs(d_id_fs) if d_id_fs else []
+
         # Armar galería de imágenes disponibles para el panel lateral 3D en pantalla completa
         galeria_fs = []
         urls_fs_vistas = set()
         if portada_guardada and portada_guardada not in urls_fs_vistas:
             urls_fs_vistas.add(portada_guardada)
             galeria_fs.append({"etiqueta": "📌 Portada guardada", "url": portada_guardada})
-        d_id_fs = str(disco.get("Discogs_ID", "") or "").strip()
-        if d_id_fs:
-            for im_fs in obtener_imagenes_release_discogs(d_id_fs):
-                if im_fs["url"] not in urls_fs_vistas:
-                    urls_fs_vistas.add(im_fs["url"])
-                    galeria_fs.append(im_fs)
+        for im_fs in fotos_ed_ficha:
+            if im_fs["url"] not in urls_fs_vistas:
+                urls_fs_vistas.add(im_fs["url"])
+                galeria_fs.append(im_fs)
 
         # Encabezado: caja 3D a la izquierda, título/artista/metadatos y acciones rápidas a la derecha
         c_img, c_info = st.columns([1.25, 1.75])
@@ -2850,7 +2896,53 @@ def mostrar_detalles(idx):
 
     with tab_editar:
         st.markdown("#### 🎛️ Modelo 3D: portada, trasera y lomos")
+        versiones_edicion = buscar_ediciones_discogs_ficha(
+            artista=disco.get("Artista", ""),
+            album=disco.get("Álbum", ""),
+            discogs_id=disco.get("Discogs_ID", ""),
+            formato=disco.get("Formato", ""),
+        )
+        imagenes_ver = []
+        id_edicion_elegida = str(disco.get("Discogs_ID", "") or "").strip()
+
         with st.container(border=True):
+            if versiones_edicion:
+                c_ed_sel, c_ed_apply = st.columns([3.2, 1.3], vertical_alignment="bottom")
+                with c_ed_sel:
+                    idx_ver_sel = st.selectbox(
+                        "💿 Edición / Prensaje en Discogs (cambia las fotos disponibles)",
+                        range(len(versiones_edicion)),
+                        format_func=lambda k: versiones_edicion[k]["etiqueta"],
+                        key=f"ver_cd_3d_{idx}",
+                    )
+                id_edicion_elegida = versiones_edicion[idx_ver_sel]["id"]
+                imagenes_ver = obtener_imagenes_release_discogs(id_edicion_elegida)
+                with c_ed_apply:
+                    if st.button(
+                        "🔄 Aplicar fotos de esta edición",
+                        key=f"apply_ver_photos_{idx}",
+                        use_container_width=True,
+                        disabled=not imagenes_ver,
+                        help="Aplica la portada principal y contraportada de la edición seleccionada al modelo 3D",
+                    ):
+                        f_nueva = imagenes_ver[0]["url"]
+                        b_nueva = imagenes_ver[1]["url"] if len(imagenes_ver) >= 2 else ""
+                        st.session_state[key_3d_frente] = f_nueva
+                        st.session_state[key_3d_atras] = b_nueva
+                        _guardar_estado_3d()
+                        st.rerun()
+
+            # Galería combinada para el panel lateral en pantalla completa usando la edición seleccionada
+            galeria_ed_3d = []
+            urls_ed_vistas = set()
+            if portada_guardada and portada_guardada not in urls_ed_vistas:
+                urls_ed_vistas.add(portada_guardada)
+                galeria_ed_3d.append({"etiqueta": "📌 Portada guardada", "url": portada_guardada})
+            for im_ed in imagenes_ver:
+                if im_ed["url"] not in urls_ed_vistas:
+                    urls_ed_vistas.add(im_ed["url"])
+                    galeria_ed_3d.append(im_ed)
+
             col_3d_prev, col_3d_ctrl = st.columns([1.3, 1.7])
 
             with col_3d_prev:
@@ -2872,25 +2964,10 @@ def mostrar_detalles(idx):
                     disco_idx=idx,
                     portada_orig_url=st.session_state[key_3d_frente],
                     reverso_orig_url=st.session_state[key_3d_atras],
-                    galeria_imagenes=galeria_fs,
+                    galeria_imagenes=galeria_ed_3d,
                 )
 
             with col_3d_ctrl:
-                versiones_cd = buscar_versiones_cd_discogs(
-                    artista=disco.get("Artista", ""),
-                    album=disco.get("Álbum", ""),
-                    discogs_id=disco.get("Discogs_ID", ""),
-                )
-                imagenes_ver = []
-                if versiones_cd:
-                    idx_ver_sel = st.selectbox(
-                        "💿 Versión en CD (Discogs)",
-                        range(len(versiones_cd)),
-                        format_func=lambda k: versiones_cd[k]["etiqueta"],
-                        key=f"ver_cd_3d_{idx}",
-                    )
-                    imagenes_ver = obtener_imagenes_release_discogs(versiones_cd[idx_ver_sel]["id"])
-
                 opciones_pool = []
                 urls_pool = set()
                 if portada_guardada and portada_guardada not in urls_pool:
@@ -3051,7 +3128,7 @@ def mostrar_detalles(idx):
         if key_ed_portada not in st.session_state:
             st.session_state[key_ed_portada] = "" if pd.isna(disco["Portada"]) else str(disco["Portada"])
 
-        def _disparar_busqueda_portada(k_q=key_q_portada, k_res=key_res_portada, d_id=disco.get("Discogs_ID", "")):
+        def _disparar_busqueda_portada(k_q=key_q_portada, k_res=key_res_portada, d_id=id_edicion_elegida):
             q_val = st.session_state.get(k_q, "")
             st.session_state[k_res] = buscar_opciones_portada_edicion(q_val, d_id)
 
