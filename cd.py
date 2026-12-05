@@ -1190,6 +1190,8 @@ def aplicar_filtros_y_orden(
         return work.sort_values("_k", ascending=asc, na_position="last", kind="mergesort").drop(columns=["_k"])
 
     return filtrado
+
+
 def _extraer_anio_num(val):
     m = re.search(r"(\d{4})", str(val or ""))
     return int(m.group(1)) if m else None
@@ -1207,6 +1209,7 @@ def _contar_canciones_discogs(release_id):
     tracks = rel.get("tracklist") or []
     cnt = sum(1 for t in tracks if str(t.get("type_", "track")).lower() != "heading")
     return cnt if cnt > 0 else (len(tracks) or None)
+
 
 def _reducir_imagen(contenido, max_lado=800, calidad=82):
     """Redimensiona y recomprime a JPEG para que el HTML de la caja 3D pese poco. Devuelve None si no puede."""
@@ -1337,6 +1340,57 @@ def obtener_imagenes_release_discogs(release_id):
     return salida
 
 
+def construir_ediciones_galeria_3d(disco, portada_guardada):
+    """Construye las ediciones disponibles (con sus imágenes convertidas a data_uri) para el selector en pantalla completa 3D."""
+    ediciones = []
+    d_id_guardado = str(disco.get("Discogs_ID", "") or "").strip()
+    versiones = buscar_versiones_cd_discogs(
+        artista=disco.get("Artista", ""),
+        album=disco.get("Álbum", ""),
+        discogs_id=d_id_guardado,
+    )
+
+    if not versiones and portada_guardada:
+        ediciones.append({
+            "id": "guardada",
+            "etiqueta": "📌 Portada guardada",
+            "imagenes": [{
+                "etiqueta": "📌 Portada guardada",
+                "url": portada_guardada,
+                "data_uri": descargar_imagen_data_uri(portada_guardada),
+            }],
+        })
+        return ediciones
+
+    for idx_v, ver in enumerate(versiones):
+        imgs_ed = []
+        urls_vistas = set()
+        if idx_v == 0 and portada_guardada:
+            urls_vistas.add(portada_guardada)
+            imgs_ed.append({
+                "etiqueta": "📌 Portada guardada",
+                "url": portada_guardada,
+                "data_uri": descargar_imagen_data_uri(portada_guardada),
+            })
+        for im in obtener_imagenes_release_discogs(ver["id"]):
+            u_raw = str(im.get("url", "") or "").strip()
+            if u_raw and u_raw not in urls_vistas:
+                urls_vistas.add(u_raw)
+                imgs_ed.append({
+                    "etiqueta": str(im.get("etiqueta", "") or "Imagen"),
+                    "url": u_raw,
+                    "data_uri": descargar_imagen_data_uri(u_raw),
+                })
+        if imgs_ed:
+            ediciones.append({
+                "id": str(ver["id"]),
+                "etiqueta": str(ver["etiqueta"]),
+                "imagenes": imgs_ed,
+            })
+
+    return ediciones
+
+
 # --- VENTANA DE DETALLES (FICHA + EDICIÓN) ---
 def render_caja_3d(
     titulo_album="",
@@ -1357,6 +1411,7 @@ def render_caja_3d(
     portada_orig_url="",
     reverso_orig_url="",
     galeria_imagenes=None,
+    ediciones_galeria=None,
 ):
     """Muestra un modelo 3D interactivo de la caja (jewel case / digipack / sleeve) giratoria con Three.js,
     con panel lateral derecho colapsable de edición 3D en pantalla completa."""
@@ -1382,6 +1437,7 @@ def render_caja_3d(
             "data_uri": descargar_imagen_data_uri(u_raw),
         })
     galeria_safe = json.dumps(galeria_limpia)
+    ediciones_safe = json.dumps(ediciones_galeria or [])
 
     spine_frac_val = float(spine_frac)
     escala_lomo_val = float(ESCALA_GROSOR_LOMO)
@@ -1415,7 +1471,7 @@ def render_caja_3d(
           height: 270px;
           border-radius: 12px;
           overflow: hidden;
-          background: radial-gradient(circle at 50% 35%, #252a38 0%, #10131a 78%);
+          background: radial-gradient(circle at 50% 35%, #252a38 0%, #10131a78);
           border: 1px solid rgba(255,255,255,0.08);
           touch-action: none;
         }}
@@ -1639,6 +1695,20 @@ def render_caja_3d(
           accent-color: #3b82f6;
           cursor: pointer;
         }}
+        .ed-select {{
+          width: 100%;
+          background: rgba(15, 23, 42, 0.95);
+          border: 1px solid rgba(255, 255, 255, 0.18);
+          color: #f8fafc;
+          border-radius: 7px;
+          padding: 6px 8px;
+          font-size: 11.5px;
+          cursor: pointer;
+          outline: none;
+        }}
+        .ed-select:focus {{
+          border-color: #60a5fa;
+        }}
         .gal-grid {{
           display: grid;
           grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1773,6 +1843,12 @@ def render_caja_3d(
           <div class="drawer-body">
             <div class="sec-box" id="secGaleria" style="display:none;">
               <div class="sec-title">🖼️ Portada y cara trasera</div>
+              <div class="ctrl-row" id="wrapSelEdicion" style="display:none;">
+                <div class="ctrl-label">
+                  <span>💿 Edición del álbum (Discogs)</span>
+                </div>
+                <select id="selEdicionFs" class="ed-select"></select>
+              </div>
               <div class="gal-grid" id="galGrid"></div>
               <button class="btn-secondary" id="btnClearBack" type="button">🚫 Quitar imagen trasera</button>
             </div>
@@ -1857,6 +1933,8 @@ def render_caja_3d(
           const fsTabArrow = document.getElementById("fsTabArrow");
           const btnCloseDrawer = document.getElementById("btnCloseDrawer");
           const secGaleria = document.getElementById("secGaleria");
+          const wrapSelEdicion = document.getElementById("wrapSelEdicion");
+          const selEdicionFs = document.getElementById("selEdicionFs");
           const galGrid = document.getElementById("galGrid");
           const btnClearBack = document.getElementById("btnClearBack");
           const chkLomoOn = document.getElementById("chkLomoOn");
@@ -1884,6 +1962,8 @@ def render_caja_3d(
           const backUrl = {reverso_safe};
           const discoIdx = {disco_idx_val};
           const galleryItems = {galeria_safe};
+          const galleryEditions = {ediciones_safe};
+          let selectedEditionIdx = 0;
 
           let currentFrontRawUrl = {portada_orig_safe};
           let currentBackRawUrl = {reverso_orig_safe};
@@ -2170,14 +2250,39 @@ def render_caja_3d(
             valZoom.textContent = currentDist.toFixed(2);
           }}
 
+          function initEditionSelector() {{
+            if (!Array.isArray(galleryEditions) || galleryEditions.length === 0) {{
+              wrapSelEdicion.style.display = "none";
+              return;
+            }}
+            wrapSelEdicion.style.display = "flex";
+            selEdicionFs.innerHTML = "";
+            galleryEditions.forEach((ed, idxEd) => {{
+              const opt = document.createElement("option");
+              opt.value = String(idxEd);
+              opt.textContent = ed.etiqueta || `Edición #${{idxEd + 1}}`;
+              selEdicionFs.appendChild(opt);
+            }});
+            selEdicionFs.value = String(selectedEditionIdx);
+          }}
+
+          selEdicionFs.addEventListener("change", () => {{
+            selectedEditionIdx = parseInt(selEdicionFs.value || "0", 10) || 0;
+            renderGalleryCards();
+          }});
+
           function renderGalleryCards() {{
-            if (!Array.isArray(galleryItems) || galleryItems.length === 0) {{
+            const activeItems = (Array.isArray(galleryEditions) && galleryEditions.length > 0)
+              ? ((galleryEditions[selectedEditionIdx] && galleryEditions[selectedEditionIdx].imagenes) || [])
+              : galleryItems;
+
+            if (!Array.isArray(activeItems) || activeItems.length === 0) {{
               secGaleria.style.display = "none";
               return;
             }}
             secGaleria.style.display = "flex";
             galGrid.innerHTML = "";
-            galleryItems.forEach((item) => {{
+            activeItems.forEach((item) => {{
               const card = document.createElement("div");
               card.className = "gal-card";
 
@@ -2223,6 +2328,7 @@ def render_caja_3d(
           }}
 
           syncDrawerControlsFromState();
+          initEditionSelector();
           renderGalleryCards();
 
           btnClearBack.addEventListener("click", () => {{
@@ -2726,18 +2832,12 @@ def mostrar_detalles(idx):
         if st.session_state.get(key_3d_guardado):
             st.success(st.session_state.pop(key_3d_guardado))
 
-        # Armar galería de imágenes disponibles para el panel lateral 3D en pantalla completa
+        # Armar ediciones e imágenes disponibles para el panel lateral 3D en pantalla completa
+        ediciones_fs = construir_ediciones_galeria_3d(disco, portada_guardada)
         galeria_fs = []
-        urls_fs_vistas = set()
-        if portada_guardada and portada_guardada not in urls_fs_vistas:
-            urls_fs_vistas.add(portada_guardada)
-            galeria_fs.append({"etiqueta": "📌 Portada guardada", "url": portada_guardada})
-        d_id_fs = str(disco.get("Discogs_ID", "") or "").strip()
-        if d_id_fs:
-            for im_fs in obtener_imagenes_release_discogs(d_id_fs):
-                if im_fs["url"] not in urls_fs_vistas:
-                    urls_fs_vistas.add(im_fs["url"])
-                    galeria_fs.append(im_fs)
+        if ediciones_fs:
+            for im_fs in ediciones_fs[0].get("imagenes", []):
+                galeria_fs.append({"etiqueta": im_fs["etiqueta"], "url": im_fs["url"]})
 
         # Encabezado: caja 3D a la izquierda, título/artista/metadatos y acciones rápidas a la derecha
         c_img, c_info = st.columns([1.25, 1.75])
@@ -2761,6 +2861,7 @@ def mostrar_detalles(idx):
                 portada_orig_url=st.session_state[key_3d_frente],
                 reverso_orig_url=st.session_state[key_3d_atras],
                 galeria_imagenes=galeria_fs,
+                ediciones_galeria=ediciones_fs,
             )
             if st.button("🎨 Cambiar a carátula digital", key=f"dig_fix_{idx}", use_container_width=True):
                 nueva_portada = buscar_portada_digital(disco["Artista"], disco["Álbum"], tamano=1000)
@@ -2873,6 +2974,7 @@ def mostrar_detalles(idx):
                     portada_orig_url=st.session_state[key_3d_frente],
                     reverso_orig_url=st.session_state[key_3d_atras],
                     galeria_imagenes=galeria_fs,
+                    ediciones_galeria=ediciones_fs,
                 )
 
             with col_3d_ctrl:
@@ -3243,6 +3345,7 @@ def _activar_clic_en_portadas():
         height=0,
     )
 
+
 def pagina_coleccion():
     col_tit, col_vista = st.columns([3, 1], vertical_alignment="center")
     with col_tit:
@@ -3524,6 +3627,7 @@ def pagina_wishlist():
                             st.rerun()
                         else:
                             st.warning("Escribe al menos el artista o el álbum.")
+
 
 def pagina_estadisticas():
     st.header("Análisis de tu Colección")
