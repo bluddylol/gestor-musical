@@ -13,7 +13,7 @@ import requests
 import streamlit as st
 import google.generativeai as genai
 
-st.set_page_config(page_title="Gestor Musical Avanzado", page_icon="💿", layout="wide", initial_sidebar_state="expanded")
+st.set_page_config(page_title="Gestor Musical Avanzado", page_icon="💿", layout="wide", initial_sidebar_state="collapsed")
 
 
 # --- CREDENCIALES Y CONFIGURACIÓN ---
@@ -1069,7 +1069,7 @@ def aplicar_filtros_y_orden(
     if df is None or df.empty:
         return df
 
-    opciones_orden = ["Predeterminado"]
+    opciones_orden = ["Predeterminado", "Agregado reciente → antiguo", "Agregado antiguo → reciente"]
     if incluir_artista and "Artista" in df.columns:
         opciones_orden.extend(["Artista (A → Z)", "Artista (Z → A)"])
     if incluir_album and "Álbum" in df.columns:
@@ -1077,10 +1077,20 @@ def aplicar_filtros_y_orden(
     anio_col = "Año" if "Año" in df.columns else ("Año_Lanzamiento" if "Año_Lanzamiento" in df.columns else "")
     if anio_col:
         opciones_orden.extend(["Año (más nuevo → antiguo)", "Año (más antiguo → nuevo)"])
+    if "Formato" in df.columns or "Formato_Deseado" in df.columns:
+        opciones_orden.append("Formato (A → Z)")
+    if "País/Edición" in df.columns:
+        opciones_orden.append("País / Edición (A → Z)")
+    if "Sello" in df.columns:
+        opciones_orden.append("Sello (A → Z)")
     if incluir_canciones and "Discogs_ID" in df.columns:
         opciones_orden.extend(["N° de canciones (mayor → menor)", "N° de canciones (menor → mayor)"])
     if incluir_valor and "Valor_Est_USD" in df.columns:
         opciones_orden.extend(["Valor Discogs (mayor → menor)", "Valor Discogs (menor → mayor)"])
+    if "Precio_Pagado_USD" in df.columns:
+        opciones_orden.extend(["Precio pagado (mayor → menor)", "Precio pagado (menor → mayor)"])
+    if "Fecha_Compra" in df.columns:
+        opciones_orden.append("Fecha de compra (reciente → antigua)")
 
     n_filtros_activos = sum(
         1 for _, col in columnas.items() if st.session_state.get(f"f_{clave}_{col}")
@@ -1126,6 +1136,27 @@ def aplicar_filtros_y_orden(
         return filtrado
 
     work = filtrado.copy()
+    if sel_orden == "Agregado reciente → antiguo":
+        return work.iloc[::-1]
+    if sel_orden == "Agregado antiguo → reciente":
+        return work
+    if sel_orden == "Formato (A → Z)":
+        col_fmt = "Formato" if "Formato" in work.columns else "Formato_Deseado"
+        work["_k"] = work[col_fmt].astype(str).str.strip().str.lower()
+        return work.sort_values("_k", ascending=True, na_position="last", kind="mergesort").drop(columns=["_k"])
+    if sel_orden == "País / Edición (A → Z)":
+        work["_k"] = work["País/Edición"].astype(str).str.strip().str.lower()
+        return work.sort_values("_k", ascending=True, na_position="last", kind="mergesort").drop(columns=["_k"])
+    if sel_orden == "Sello (A → Z)":
+        work["_k"] = work["Sello"].astype(str).str.strip().str.lower()
+        return work.sort_values("_k", ascending=True, na_position="last", kind="mergesort").drop(columns=["_k"])
+    if sel_orden.startswith("Precio pagado"):
+        asc = "menor → mayor" in sel_orden
+        work["_k"] = pd.to_numeric(work["Precio_Pagado_USD"], errors="coerce")
+        return work.sort_values("_k", ascending=asc, na_position="last", kind="mergesort").drop(columns=["_k"])
+    if sel_orden == "Fecha de compra (reciente → antigua)":
+        work["_k"] = work["Fecha_Compra"].astype(str).str.strip()
+        return work.sort_values("_k", ascending=False, na_position="last", kind="mergesort").drop(columns=["_k"])
     if sel_orden.startswith("Artista"):
         asc = "A → Z" in sel_orden
         work["_k"] = work["Artista"].astype(str).str.strip().str.lower()
@@ -1159,8 +1190,6 @@ def aplicar_filtros_y_orden(
         return work.sort_values("_k", ascending=asc, na_position="last", kind="mergesort").drop(columns=["_k"])
 
     return filtrado
-
-
 def _extraer_anio_num(val):
     m = re.search(r"(\d{4})", str(val or ""))
     return int(m.group(1)) if m else None
@@ -1178,7 +1207,6 @@ def _contar_canciones_discogs(release_id):
     tracks = rel.get("tracklist") or []
     cnt = sum(1 for t in tracks if str(t.get("type_", "track")).lower() != "heading")
     return cnt if cnt > 0 else (len(tracks) or None)
-
 
 def _reducir_imagen(contenido, max_lado=800, calidad=82):
     """Redimensiona y recomprime a JPEG para que el HTML de la caja 3D pese poco. Devuelve None si no puede."""
@@ -1389,6 +1417,11 @@ def render_caja_3d(
           overflow: hidden;
           background: radial-gradient(circle at 50% 35%, #252a38 0%, #10131a 78%);
           border: 1px solid rgba(255,255,255,0.08);
+          touch-action: none;
+        }}
+        #wrap canvas {{
+          display: block;
+          touch-action: none;
         }}
         #wrap.pseudo-fs {{
           position: fixed !important;
@@ -1696,7 +1729,7 @@ def render_caja_3d(
             <button class="pill" id="btnSpine">Lomo</button>
             <button class="pill" id="btnFullscreen" title="Pantalla completa">⛶ Pantalla completa</button>
           </div>
-          <span class="hint">Arrastra · Rueda para zoom</span>
+          <span class="hint">Arrastra · Zoom · Espacio: pausar</span>
         </div>
 
         <aside id="fsEditDrawer" aria-label="Panel de edición 3D">
@@ -2213,12 +2246,6 @@ def render_caja_3d(
             caseGroup.rotation.x = initPitch;
           }});
 
-          rngZoom.addEventListener("input", () => {{
-            currentDist = parseFloat(rngZoom.value);
-            valZoom.textContent = currentDist.toFixed(2);
-            camera.position.z = currentDist;
-          }});
-
           btnResetFs.addEventListener("click", () => {{
             useSpineFromBack = true;
             spineFracCfg = 0.065;
@@ -2227,7 +2254,7 @@ def render_caja_3d(
             initYaw = (-20 * Math.PI) / 180.0;
             initPitch = (5 * Math.PI) / 180.0;
             currentDist = 4.05;
-            camera.position.z = currentDist;
+            syncCameraDistance();
             caseGroup.rotation.set(initPitch, initYaw, 0);
             setSpin(true);
             applyBackAndSpineMapping();
@@ -2285,12 +2312,34 @@ def render_caja_3d(
           btnCloseDrawer.addEventListener("click", () => toggleDrawer(false));
 
           let pseudoFs = false;
+          function getEffectiveCameraZ(baseDist, wPx, hPx) {{
+            const aspect = wPx / Math.max(hPx, 1);
+            // En pantalla vertical (retrato en teléfono), alejar proporcionalmente la cámara para que la caja quepa entera sin recortarse
+            if (aspect < 0.95) {{
+              return Math.min(9.5, baseDist / Math.max(aspect * 1.12, 0.52));
+            }}
+            return baseDist;
+          }}
+
+          function syncCameraDistance() {{
+            const wPx = Math.max(container.clientWidth || window.innerWidth || 300, 1);
+            const hPx = Math.max(container.clientHeight || window.innerHeight || 270, 1);
+            camera.position.z = getEffectiveCameraZ(currentDist, wPx, hPx);
+          }}
+
+          rngZoom.addEventListener("input", () => {{
+            currentDist = parseFloat(rngZoom.value);
+            valZoom.textContent = currentDist.toFixed(2);
+            syncCameraDistance();
+          }});
+
           function resizeRenderer() {{
             const wPx = Math.max(container.clientWidth || window.innerWidth || 300, 1);
             const hPx = Math.max(container.clientHeight || window.innerHeight || 270, 1);
             camera.aspect = wPx / hPx;
             camera.updateProjectionMatrix();
             renderer.setSize(wPx, hPx);
+            syncCameraDistance();
           }}
 
           function isAnyFullscreen() {{
@@ -2309,6 +2358,7 @@ def render_caja_3d(
               container.classList.remove("drawer-open");
               fsTabArrow.textContent = "◀";
             }}
+            resizeRenderer();
           }}
 
           btnFullscreen.addEventListener("click", async () => {{
@@ -2337,34 +2387,119 @@ def render_caja_3d(
           renderer.domElement.addEventListener("wheel", (e) => {{
             e.preventDefault();
             currentDist = Math.max(2.2, Math.min(8.0, currentDist + e.deltaY * 0.0025));
-            camera.position.z = currentDist;
+            syncCameraDistance();
             rngZoom.value = currentDist;
             valZoom.textContent = currentDist.toFixed(2);
           }}, {{ passive: false }});
 
+          // Controles táctiles y puntero (1 dedo rota con setPointerCapture, 2 dedos hacen pinch-to-zoom)
           let isDragging = false;
+          let activePointerId = null;
           let prevX = 0;
           let prevY = 0;
+          const activeTouches = new Map();
+          let initialPinchDist = null;
+          let initialPinchCamDist = currentDist;
+
+          function getTouchPairDistance() {{
+            const pts = Array.from(activeTouches.values());
+            if (pts.length < 2) return null;
+            return Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+          }}
 
           renderer.domElement.addEventListener("pointerdown", (e) => {{
-            isDragging = true;
-            prevX = e.clientX;
-            prevY = e.clientY;
+            if (e.button !== undefined && e.button !== 0 && e.pointerType === "mouse") return;
+            activeTouches.set(e.pointerId, {{ x: e.clientX, y: e.clientY }});
+            try {{
+              renderer.domElement.setPointerCapture(e.pointerId);
+            }} catch (_) {{}}
+
+            if (activeTouches.size === 2) {{
+              isDragging = false;
+              activePointerId = null;
+              initialPinchDist = getTouchPairDistance();
+              initialPinchCamDist = currentDist;
+            }} else if (activeTouches.size === 1) {{
+              isDragging = true;
+              activePointerId = e.pointerId;
+              prevX = e.clientX;
+              prevY = e.clientY;
+            }}
           }});
 
-          window.addEventListener("pointerup", () => {{
-            isDragging = false;
-          }});
-
-          window.addEventListener("pointermove", (e) => {{
-            if (!isDragging) return;
+          renderer.domElement.addEventListener("pointermove", (e) => {{
+            if (activeTouches.has(e.pointerId)) {{
+              activeTouches.set(e.pointerId, {{ x: e.clientX, y: e.clientY }});
+            }}
+            if (activeTouches.size === 2 && initialPinchDist) {{
+              const distNow = getTouchPairDistance();
+              if (distNow && distNow > 0) {{
+                const scale = initialPinchDist / distNow;
+                currentDist = Math.max(2.2, Math.min(8.0, initialPinchCamDist * scale));
+                syncCameraDistance();
+                rngZoom.value = currentDist;
+                valZoom.textContent = currentDist.toFixed(2);
+              }}
+              return;
+            }}
+            if (!isDragging || e.pointerId !== activePointerId) return;
             const dx = e.clientX - prevX;
             const dy = e.clientY - prevY;
             prevX = e.clientX;
             prevY = e.clientY;
-            caseGroup.rotation.y += dx * 0.012;
-            caseGroup.rotation.x = Math.max(-0.85, Math.min(0.85, caseGroup.rotation.x + dy * 0.008));
+            caseGroup.rotation.y += dx * 0.013;
+            caseGroup.rotation.x = Math.max(-0.85, Math.min(0.85, caseGroup.rotation.x + dy * 0.009));
           }});
+
+          function endPointer(e) {{
+            activeTouches.delete(e.pointerId);
+            try {{
+              if (renderer.domElement.hasPointerCapture(e.pointerId)) {{
+                renderer.domElement.releasePointerCapture(e.pointerId);
+              }}
+            }} catch (_) {{}}
+            if (activeTouches.size < 2) {{
+              initialPinchDist = null;
+            }}
+            if (activeTouches.size === 1) {{
+              const [remId, remPt] = activeTouches.entries().next().value;
+              isDragging = true;
+              activePointerId = remId;
+              prevX = remPt.x;
+              prevY = remPt.y;
+            }} else {{
+              isDragging = false;
+              activePointerId = null;
+            }}
+          }}
+
+          renderer.domElement.addEventListener("pointerup", endPointer);
+          renderer.domElement.addEventListener("pointercancel", endPointer);
+
+          // Barra espaciadora para pausar / reanudar giro en PC
+          function handleSpaceToggle(ev) {{
+            if (ev.code !== "Space" && ev.key !== " ") return;
+            const el = ev.target || document.activeElement;
+            if (el) {{
+              const tag = (el.tagName || "").toLowerCase();
+              if (tag === "input" || tag === "textarea" || tag === "select" || tag === "button" || el.isContentEditable) {{
+                return;
+              }}
+            }}
+            ev.preventDefault();
+            ev.stopPropagation();
+            setSpin(!spinning);
+          }}
+          window.addEventListener("keydown", handleSpaceToggle, true);
+          try {{
+            if (window.parent && window.parent !== window) {{
+              if (window.parent.__caja3dSpaceHandler) {{
+                window.parent.document.removeEventListener("keydown", window.parent.__caja3dSpaceHandler, true);
+              }}
+              window.parent.__caja3dSpaceHandler = handleSpaceToggle;
+              window.parent.document.addEventListener("keydown", handleSpaceToggle, true);
+            }}
+          }} catch (_) {{}}
 
           window.addEventListener("resize", resizeRenderer);
 
@@ -2614,8 +2749,7 @@ def mostrar_detalles(idx):
             st.markdown(f"## {disco['Álbum']}")
             st.markdown(f"### {disco['Artista']}")
 
-            # Metadatos agrupados en dos columnas compactas
-            m_izq, m_der = st.columns(2)
+            # Metadatos en rejilla responsiva limpia (evita columnas rotas en móvil)
             campos_meta = [
                 ("Formato", "Formato"),
                 ("Año", "Año"),
@@ -2631,13 +2765,20 @@ def mostrar_detalles(idx):
                 ("Notas", "Notas"),
             ]
             visibles = [(nombre, disco[col]) for nombre, col in campos_meta if disco[col]]
-            mitad = (len(visibles) + 1) // 2
-            with m_izq:
-                for nombre, val in visibles[:mitad]:
-                    st.write(f"**{nombre}:** {val}")
-            with m_der:
-                for nombre, val in visibles[mitad:]:
-                    st.write(f"**{nombre}:** {val}")
+            if visibles:
+                import html as _html
+                items_html = "".join(
+                    f"<div style='background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);"
+                    f"border-radius:8px;padding:6px 9px;font-size:0.84rem;line-height:1.3;'>"
+                    f"<span style='color:#9ca3af;font-size:0.75rem;display:block;'>{_html.escape(nombre)}</span>"
+                    f"<strong style='color:#f3f4f6;word-break:break-word;'>{_html.escape(str(val))}</strong></div>"
+                    for nombre, val in visibles
+                )
+                st.markdown(
+                    f"<div style='display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));"
+                    f"gap:7px;margin:8px 0 10px;'>{items_html}</div>",
+                    unsafe_allow_html=True,
+                )
 
             # Precios en una fila limpia
             precios_txt = []
@@ -3064,7 +3205,6 @@ def _activar_clic_en_portadas():
         height=0,
     )
 
-
 def pagina_coleccion():
     col_tit, col_vista = st.columns([3, 1], vertical_alignment="center")
     with col_tit:
@@ -3347,7 +3487,6 @@ def pagina_wishlist():
                         else:
                             st.warning("Escribe al menos el artista o el álbum.")
 
-
 def pagina_estadisticas():
     st.header("Análisis de tu Colección")
     if df_col.empty:
@@ -3554,6 +3693,66 @@ PAGINAS = {
 st.markdown(
     """
     <style>
+      /* --- Vista móvil y responsiva --- */
+      @media (max-width: 768px) {
+        [data-testid="stSidebar"] {
+          max-width: 245px !important;
+          min-width: 220px !important;
+        }
+        [data-testid="stSidebar"] h2 {
+          font-size: 1.1rem !important;
+        }
+        [data-testid="stSidebar"] [data-testid="stRadio"] label {
+          padding: 0.2rem 0.4rem !important;
+        }
+        [data-testid="stSidebar"] [data-testid="stRadio"] p {
+          font-size: 0.84rem !important;
+        }
+        [data-testid="stSidebar"] [data-testid="stMetricValue"] {
+          font-size: 1.05rem !important;
+        }
+        /* En estantería y resultados: 2 álbumes por fila en teléfono en lugar de 1 gigante */
+        [data-testid="stMain"] [data-testid="stHorizontalBlock"]:has([data-testid="stImage"]) {
+          display: grid !important;
+          grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+          gap: 0.65rem !important;
+        }
+        [data-testid="stMain"] [data-testid="stHorizontalBlock"]:has([data-testid="stImage"]) > [data-testid="stColumn"] {
+          width: 100% !important;
+          min-width: 0 !important;
+          flex: unset !important;
+        }
+        /* En la ficha modal: botones Anterior / Siguiente lado a lado y más compactos */
+        [data-testid="stDialog"] [data-testid="stHorizontalBlock"]:first-of-type {
+          display: grid !important;
+          grid-template-columns: 1fr 1.4fr 1fr !important;
+          gap: 0.35rem !important;
+          align-items: center !important;
+        }
+        [data-testid="stDialog"] [data-testid="stHorizontalBlock"]:first-of-type > [data-testid="stColumn"] {
+          width: 100% !important;
+          min-width: 0 !important;
+        }
+        [data-testid="stDialog"] [data-testid="stHorizontalBlock"]:first-of-type button {
+          padding: 0.25rem 0.4rem !important;
+          font-size: 0.78rem !important;
+          min-height: 2rem !important;
+        }
+        [data-testid="stDialog"] [role="dialog"] {
+          width: 96vw !important;
+          max-width: 96vw !important;
+          padding: 0.85rem 0.75rem !important;
+        }
+        [data-testid="stDialog"] h2 {
+          font-size: 1.3rem !important;
+          margin-bottom: 0.15rem !important;
+        }
+        [data-testid="stDialog"] h3 {
+          font-size: 1.02rem !important;
+          margin-top: 0 !important;
+        }
+      }
+
       [data-testid="stSidebar"] [data-testid="stSidebarHeader"] {
         padding-top: 0.55rem;
         padding-bottom: 0.25rem;
@@ -3617,5 +3816,30 @@ if "aviso_error" in st.session_state:
     st.error(st.session_state.pop("aviso_error"))
 if "aviso" in st.session_state:
     st.success(st.session_state.pop("aviso"))
+
+import streamlit.components.v1 as _comp_ui
+_comp_ui.html(
+    """
+    <script>
+    (function() {
+        const doc = window.parent.document;
+        function disableTouchKeyboardOnSelects() {
+            const isTouch = ('ontouchstart' in window.parent) || (navigator.maxTouchPoints > 0);
+            if (!isTouch) return;
+            doc.querySelectorAll('[data-baseweb="select"] input').forEach(inp => {
+                if (!inp.hasAttribute('readonly')) {
+                    inp.setAttribute('readonly', 'readonly');
+                    inp.setAttribute('inputmode', 'none');
+                }
+            });
+        }
+        disableTouchKeyboardOnSelects();
+        const obs = new MutationObserver(disableTouchKeyboardOnSelects);
+        obs.observe(doc.body, { childList: true, subtree: true });
+    })();
+    </script>
+    """,
+    height=0,
+)
 
 PAGINAS[pagina]()
