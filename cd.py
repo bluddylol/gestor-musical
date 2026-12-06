@@ -174,9 +174,25 @@ def _respaldar_archivo(archivo):
         pass  # un fallo al respaldar nunca debe impedir guardar tus datos
 
 
-def guardar_csv(df, archivo):
+def guardar_csv(df, archivo, sincronizar_sheets=True):
     _respaldar_archivo(archivo)
     df.to_csv(archivo, index=False, sep=";", encoding="utf-8-sig")
+    if not sincronizar_sheets:
+        return
+    try:
+        sheet_id, tab_col, tab_wish = _obtener_config_sheets()
+        if not sheet_id:
+            return
+        if archivo == ARCHIVO_WISHLIST:
+            escribir_pestana_sheets(df, tab_wish, COLS_WISHLIST)
+            st.session_state[f"_gsheet_sync_meta_{tab_wish}"] = {"ts": time.time()}
+        elif archivo == ARCHIVO_COLECCION:
+            escribir_pestana_sheets(df, tab_col, COLS_COLECCION)
+            st.session_state[f"_gsheet_sync_meta_{tab_col}"] = {"ts": time.time()}
+    except GoogleSheetsError as e:
+        st.session_state["aviso_error"] = f"Guardado en local, pero falló Google Sheets: {e}"
+    except Exception as e:
+        st.session_state["aviso_error"] = f"Guardado en local, pero falló Google Sheets: {e}"
 
 
 def cargar_datos(archivo, columnas):
@@ -229,8 +245,23 @@ def agregar_fila(df, archivo, fila):
     guardar_csv(pd.concat([df, pd.DataFrame([fila])], ignore_index=True), archivo)
 
 
-df_col = cargar_datos(ARCHIVO_COLECCION, COLS_COLECCION)
-df_wish = cargar_datos(ARCHIVO_WISHLIST, COLS_WISHLIST)
+def _cargar_con_respaldo_sheets(archivo, columnas, idx_tab):
+    df = cargar_datos(archivo, columnas)
+    if df.empty and not os.path.exists(archivo):
+        try:
+            cfg = _obtener_config_sheets()
+            if cfg[0]:
+                df_rem = leer_pestana_sheets(cfg[idx_tab], columnas)
+                if not df_rem.empty:
+                    guardar_csv(df_rem, archivo, sincronizar_sheets=False)
+                    return df_rem
+        except Exception:
+            pass
+    return df
+
+
+df_col = _cargar_con_respaldo_sheets(ARCHIVO_COLECCION, COLS_COLECCION, 1)
+df_wish = _cargar_con_respaldo_sheets(ARCHIVO_WISHLIST, COLS_WISHLIST, 2)
 
 
 def _aplicar_nav_ficha_desde_url():
@@ -2236,7 +2267,6 @@ def render_caja_3d(
             caseGroup.rotation.set(initPitch, -Math.PI / 2, 0);
           }});
 
-          // --- Sincronización de controles del panel lateral ---
           function syncDrawerControlsFromState() {{
             chkLomoOn.checked = useSpineFromBack;
             const pctVal = Math.round(spineFracCfg * 1000) / 10;
@@ -2460,7 +2490,6 @@ def render_caja_3d(
           let pseudoFs = false;
           function getEffectiveCameraZ(baseDist, wPx, hPx) {{
             const aspect = wPx / Math.max(hPx, 1);
-            // Si el contenedor es más alto que ancho (retrato en pantalla completa) o muy angosto, alejar proporcionalmente la cámara
             if (aspect < 1.05) {{
               return Math.min(9.5, baseDist / Math.max(aspect * 1.05, 0.50));
             }}
@@ -2538,7 +2567,6 @@ def render_caja_3d(
             valZoom.textContent = currentDist.toFixed(2);
           }}, {{ passive: false }});
 
-          // Controles táctiles y puntero (1 dedo rota con setPointerCapture, 2 dedos hacen pinch-to-zoom)
           let isDragging = false;
           let activePointerId = null;
           let prevX = 0;
@@ -2622,7 +2650,6 @@ def render_caja_3d(
           renderer.domElement.addEventListener("pointerup", endPointer);
           renderer.domElement.addEventListener("pointercancel", endPointer);
 
-          // Barra espaciadora para pausar / reanudar giro en PC
           function handleSpaceToggle(ev) {{
             if (ev.code !== "Space" && ev.key !== " ") return;
             const el = ev.target || document.activeElement;
@@ -2845,14 +2872,12 @@ def mostrar_detalles(idx):
         if st.session_state.get(key_3d_guardado):
             st.success(st.session_state.pop(key_3d_guardado))
 
-        # Armar ediciones e imágenes disponibles para el panel lateral 3D en pantalla completa
         ediciones_fs = construir_ediciones_galeria_3d(disco, portada_guardada)
         galeria_fs = []
         if ediciones_fs:
             for im_fs in ediciones_fs[0].get("imagenes", []):
                 galeria_fs.append({"etiqueta": im_fs["etiqueta"], "url": im_fs["url"]})
 
-        # Encabezado: caja 3D a la izquierda, título/artista/metadatos y acciones rápidas a la derecha
         c_img, c_info = st.columns([1.25, 1.75])
         with c_img:
             render_caja_3d(
@@ -2891,7 +2916,6 @@ def mostrar_detalles(idx):
             st.markdown(f"## {disco['Álbum']}")
             st.markdown(f"### {disco['Artista']}")
 
-            # Metadatos en rejilla responsiva limpia (evita columnas rotas en móvil)
             campos_meta = [
                 ("Formato", "Formato"),
                 ("Año", "Año"),
@@ -2922,7 +2946,6 @@ def mostrar_detalles(idx):
                     unsafe_allow_html=True,
                 )
 
-            # Precios en una fila limpia
             precios_txt = []
             if pd.notna(disco["Precio_Pagado_USD"]):
                 precios_txt.append(f"**Pagaste:** ${disco['Precio_Pagado_USD']:.2f} USD")
@@ -2931,7 +2954,6 @@ def mostrar_detalles(idx):
             if precios_txt:
                 st.write(" · ".join(precios_txt))
 
-            # Enlaces externos lado a lado
             consulta_yt = quote_plus(f"{disco['Artista']} {disco['Álbum']} full album")
             if disco["Discogs_ID"]:
                 b_dc, b_yt = st.columns(2)
@@ -2954,7 +2976,6 @@ def mostrar_detalles(idx):
                     use_container_width=True,
                 )
 
-        # Detalle técnico de Discogs a ancho completo y ordenado
         if disco["Discogs_ID"]:
             st.divider()
             mostrar_ficha(disco["Discogs_ID"], basica=False, mi_matriz=disco["Mi_Matriz"])
@@ -3387,9 +3408,6 @@ def pagina_coleccion():
     )
     st.session_state["orden_coleccion_visible"] = [int(i) for i in filtrado.index]
     st.caption(f"Mostrando {len(filtrado)} de {len(df_col)} discos · Haz clic en la portada o en «Ver detalles»")
-    # Una fila de columnas por cada 4 discos: así cada columna contiene UNA portada y UN botón, y el clic en la
-    # imagen (ver _activar_clic_en_portadas) abre el disco correcto. Con una sola fila de columnas apiladas,
-    # todas las portadas de una columna activaban el primer botón.
     cols_por_fila = 4
     for inicio in range(0, len(filtrado), cols_por_fila):
         columnas = st.columns(cols_por_fila)
@@ -3713,6 +3731,8 @@ def pagina_exportar():
     else:
         st.info("Para exportar a Excel instala openpyxl: `pip install openpyxl`")
 
+    render_panel_google_sheets(df_col, df_wish, ARCHIVO_COLECCION, ARCHIVO_WISHLIST, COLS_COLECCION, COLS_WISHLIST)
+
     with st.expander("🗄️ Respaldos automáticos"):
         archivos = sorted(glob.glob(os.path.join(CARPETA_BACKUPS, "*.csv")), reverse=True)
         if not archivos:
@@ -4021,5 +4041,380 @@ _comp_ui.html(
     """,
     height=0,
 )
+
+# --- INTEGRACIÓN CON GOOGLE SHEETS ---
+try:
+    _obtener_secreto_gs = obtener_secreto
+except NameError:
+    def _obtener_secreto_gs(nombre):
+        try:
+            if nombre in st.secrets:
+                return st.secrets[nombre]
+        except Exception:
+            pass
+        return os.environ.get(nombre, "")
+
+try:
+    _COLS_NUMERICAS_GS = list(COLS_NUMERICAS)
+except NameError:
+    _COLS_NUMERICAS_GS = ["Valor_Est_USD", "Precio_Pagado_USD"]
+
+try:
+    _COLS_COLECCION_GS = list(COLS_COLECCION)
+except NameError:
+    _COLS_COLECCION_GS = [
+        "Artista", "Álbum", "Formato", "Año", "País/Edición", "Portada", "Valor_Est_USD",
+        "Discogs_ID", "Sello", "N_Catalogo", "Codigo_Barras", "Estado_Disco", "Estado_Portada",
+        "Precio_Pagado_USD", "Lugar_Compra", "Fecha_Compra", "Notas", "Mi_Matriz",
+        "Portada_3D_Frente", "Portada_3D_Atras", "Lomo_3D_Activo", "Lomo_3D_Pct",
+        "Vel_3D", "Ang_Y_3D", "Ang_X_3D", "Zoom_3D", "Brillo_3D", "Giro_Ini_3D",
+    ]
+
+try:
+    _COLS_WISHLIST_GS = list(COLS_WISHLIST)
+except NameError:
+    _COLS_WISHLIST_GS = ["Artista", "Álbum", "Formato_Deseado", "Año_Lanzamiento", "Portada", "Notas", "Discogs_ID"]
+
+try:
+    _guardar_csv_gs = guardar_csv
+except NameError:
+    def _guardar_csv_gs(df, archivo):
+        df.to_csv(archivo, index=False, sep=";", encoding="utf-8-sig")
+
+try:
+    _cargar_datos_gs = cargar_datos
+except NameError:
+    def _cargar_datos_gs(archivo, columnas):
+        if os.path.exists(archivo):
+            with open(archivo, "r", encoding="utf-8-sig", errors="replace") as f:
+                primera = f.readline()
+            sep = ";" if primera.count(";") >= primera.count(",") else ","
+            df = pd.read_csv(archivo, sep=sep, dtype=str, keep_default_na=False)
+        else:
+            df = pd.DataFrame(columns=columnas)
+        for col in columnas:
+            if col not in df.columns:
+                df[col] = ""
+        for col in ("Año", "Año_Lanzamiento", "Discogs_ID"):
+            if col in df.columns:
+                df[col] = df[col].astype(str).str.replace(r"\.0$", "", regex=True)
+        for col in _COLS_NUMERICAS_GS:
+            if col in df.columns:
+                df[col] = pd.to_numeric(df[col], errors="coerce")
+        return df[columnas]
+
+
+class GoogleSheetsError(Exception):
+    pass
+
+
+def _extraer_sheet_id(raw_val):
+    s = str(raw_val or "").strip()
+    if not s:
+        return ""
+    if "/d/" in s:
+        parte = s.split("/d/", 1)[1]
+        return parte.split("/", 1)[0].split("?", 1)[0].strip()
+    return s
+
+
+def _cargar_credenciales_service_account():
+    raw_json = _obtener_secreto_gs("GCP_SERVICE_ACCOUNT_JSON") or _obtener_secreto_gs("GOOGLE_SHEETS_CREDENTIALS_JSON")
+    if isinstance(raw_json, dict):
+        return dict(raw_json)
+    if isinstance(raw_json, str) and raw_json.strip():
+        s = raw_json.strip()
+        if os.path.isfile(s):
+            with open(s, "r", encoding="utf-8") as f:
+                return json.load(f)
+        return json.loads(s)
+    try:
+        if "gcp_service_account" in st.secrets:
+            return dict(st.secrets["gcp_service_account"])
+    except Exception:
+        pass
+    raise GoogleSheetsError(
+        "Faltan credenciales de Google Service Account. Configura `GCP_SERVICE_ACCOUNT_JSON` "
+        "(o `[gcp_service_account]` en `.streamlit/secrets.toml`)."
+    )
+
+
+def _obtener_config_sheets():
+    sheet_id = _extraer_sheet_id(
+        _obtener_secreto_gs("GOOGLE_SHEET_ID")
+        or _obtener_secreto_gs("GSHEET_ID")
+        or _obtener_secreto_gs("SPREADSHEET_ID")
+    )
+    tab_col = str(_obtener_secreto_gs("GOOGLE_SHEET_TAB_COLECCION") or "Coleccion").strip() or "Coleccion"
+    tab_wish = str(_obtener_secreto_gs("GOOGLE_SHEET_TAB_WISHLIST") or "Wishlist").strip() or "Wishlist"
+    return sheet_id, tab_col, tab_wish
+
+
+@st.cache_resource(show_spinner=False)
+def _cliente_gspread_cacheado(creds_json_str):
+    try:
+        import gspread
+        from google.oauth2.service_account import Credentials
+    except ImportError as e:
+        raise GoogleSheetsError(
+            "Faltan librerías para Google Sheets. Instala: `pip install gspread google-auth`"
+        ) from e
+
+    info = json.loads(creds_json_str)
+    alcances = [
+        "https://www.googleapis.com/auth/spreadsheets",
+        "https://www.googleapis.com/auth/drive",
+    ]
+    creds = Credentials.from_service_account_info(info, scopes=alcances)
+    return gspread.authorize(creds)
+
+
+def obtener_cliente_sheets():
+    info = _cargar_credenciales_service_account()
+    creds_str = json.dumps(info, sort_keys=True)
+    try:
+        return _cliente_gspread_cacheado(creds_str)
+    except GoogleSheetsError:
+        raise
+    except Exception as e:
+        raise GoogleSheetsError(f"Error al autenticar con Google Sheets: {e}") from e
+
+
+def _obtener_o_crear_worksheet(spreadsheet, titulo_pestana, columnas):
+    try:
+        return spreadsheet.worksheet(titulo_pestana)
+    except Exception:
+        pass
+    filas_ini = max(len(columnas) + 5, 50)
+    cols_ini = max(len(columnas) + 2, 26)
+    ws = spreadsheet.add_worksheet(title=titulo_pestana, rows=filas_ini, cols=cols_ini)
+    ws.append_row([str(c) for c in columnas], value_input_option="USER_ENTERED")
+    return ws
+
+
+def _normalizar_df_sheets(df, columnas):
+    if df is None or df.empty:
+        out = pd.DataFrame(columns=columnas)
+    else:
+        out = df.copy()
+        for col in columnas:
+            if col not in out.columns:
+                out[col] = ""
+        out = out[columnas]
+
+    for col in ("Año", "Año_Lanzamiento", "Discogs_ID"):
+        if col in out.columns:
+            out[col] = out[col].astype(str).str.replace(r"\.0$", "", regex=True).replace("nan", "")
+
+    for col in _COLS_NUMERICAS_GS:
+        if col in out.columns:
+            out[col] = pd.to_numeric(out[col], errors="coerce")
+
+    if "Lomo_3D_Activo" in out.columns:
+        out["Lomo_3D_Activo"] = out["Lomo_3D_Activo"].apply(
+            lambda v: "0" if str(v).strip().lower() in ("0", "false", "no") else "1"
+        )
+    if "Lomo_3D_Pct" in out.columns:
+        out["Lomo_3D_Pct"] = out["Lomo_3D_Pct"].apply(
+            lambda v: str(v).strip() if str(v).strip() and str(v).strip().lower() != "nan" else "4.3"
+        )
+    defaults_3d = {
+        "Vel_3D": "1.0",
+        "Ang_Y_3D": "-20.0",
+        "Ang_X_3D": "5.0",
+        "Zoom_3D": "4.05",
+        "Brillo_3D": "1.15",
+        "Giro_Ini_3D": "1",
+    }
+    for c_3d, d_val in defaults_3d.items():
+        if c_3d in out.columns:
+            out[c_3d] = out[c_3d].apply(
+                lambda v, dv=d_val: str(v).strip() if str(v).strip() and str(v).strip().lower() != "nan" else dv
+            )
+    return out
+
+
+def leer_pestana_sheets(titulo_pestana, columnas):
+    sheet_id, _, _ = _obtener_config_sheets()
+    if not sheet_id:
+        raise GoogleSheetsError("Falta `GOOGLE_SHEET_ID` en secrets o variables de entorno.")
+    gc = obtener_cliente_sheets()
+    try:
+        sh = gc.open_by_key(sheet_id)
+        ws = _obtener_o_crear_worksheet(sh, titulo_pestana, columnas)
+        valores = ws.get_all_values()
+    except GoogleSheetsError:
+        raise
+    except Exception as e:
+        raise GoogleSheetsError(f"No se pudo leer la pestaña '{titulo_pestana}': {e}") from e
+
+    if not valores:
+        return _normalizar_df_sheets(pd.DataFrame(columns=columnas), columnas)
+
+    encabezados = [str(h).strip() for h in valores[0]]
+    filas = valores[1:]
+    if not encabezados or all(h == "" for h in encabezados):
+        return _normalizar_df_sheets(pd.DataFrame(columns=columnas), columnas)
+
+    registros = []
+    for fila in filas:
+        if not any(str(celda).strip() for celda in fila):
+            continue
+        reg = {}
+        for idx_c, h in enumerate(encabezados):
+            if not h:
+                continue
+            reg[h] = fila[idx_c] if idx_c < len(fila) else ""
+        registros.append(reg)
+
+    df_raw = pd.DataFrame(registros, columns=encabezados) if registros else pd.DataFrame(columns=columnas)
+    return _normalizar_df_sheets(df_raw, columnas)
+
+
+def _valor_a_celda_sheets(val):
+    if val is None or (isinstance(val, float) and pd.isna(val)):
+        return ""
+    try:
+        if pd.isna(val):
+            return ""
+    except (TypeError, ValueError):
+        pass
+    if isinstance(val, (int, float)):
+        return val
+    s = str(val)
+    return "" if s.lower() == "nan" else s
+
+
+def escribir_pestana_sheets(df, titulo_pestana, columnas):
+    sheet_id, _, _ = _obtener_config_sheets()
+    if not sheet_id:
+        raise GoogleSheetsError("Falta `GOOGLE_SHEET_ID` en secrets o variables de entorno.")
+    gc = obtener_cliente_sheets()
+    df_limpio = _normalizar_df_sheets(df, columnas)
+
+    encabezados = [str(c) for c in columnas]
+    matriz = [encabezados]
+    for _, fila in df_limpio.iterrows():
+        matriz.append([_valor_a_celda_sheets(fila[c]) for c in columnas])
+
+    try:
+        sh = gc.open_by_key(sheet_id)
+        ws = _obtener_o_crear_worksheet(sh, titulo_pestana, columnas)
+        req_filas = max(len(matriz) + 10, 50)
+        req_cols = max(len(encabezados) + 2, 26)
+        if ws.row_count < req_filas:
+            ws.add_rows(req_filas - ws.row_count)
+        if ws.col_count < req_cols:
+            ws.add_cols(req_cols - ws.col_count)
+        ws.clear()
+        ws.update(range_name="A1", values=matriz, value_input_option="USER_ENTERED")
+    except GoogleSheetsError:
+        raise
+    except Exception as e:
+        raise GoogleSheetsError(f"No se pudo escribir en la pestaña '{titulo_pestana}': {e}") from e
+
+
+def sincronizar_bidireccional_sheets(
+    archivo_local,
+    columnas,
+    titulo_pestana,
+    respaldar_antes=True,
+):
+    """Sincroniza CSV local y Google Sheets usando la última modificación como referencia."""
+    df_local = _cargar_datos_gs(archivo_local, columnas)
+    df_remoto = leer_pestana_sheets(titulo_pestana, columnas)
+
+    mtime_local = os.path.getmtime(archivo_local) if os.path.exists(archivo_local) else 0.0
+    estado_key = f"_gsheet_sync_meta_{titulo_pestana}"
+    meta = st.session_state.get(estado_key) or {}
+    ultima_sync_ts = float(meta.get("ts", 0.0) or 0.0)
+
+    if df_remoto.empty and not df_local.empty:
+        escribir_pestana_sheets(df_local, titulo_pestana, columnas)
+        st.session_state[estado_key] = {"ts": time.time()}
+        return df_local, "Subido CSV local → Google Sheets (hoja vacía)"
+
+    if df_local.empty and not df_remoto.empty:
+        guardar_csv(df_remoto, archivo_local, sincronizar_sheets=False)
+        st.session_state[estado_key] = {"ts": time.time()}
+        return df_remoto, "Descargado Google Sheets → CSV local"
+
+    if mtime_local > ultima_sync_ts + 1.0:
+        escribir_pestana_sheets(df_local, titulo_pestana, columnas)
+        st.session_state[estado_key] = {"ts": time.time()}
+        return df_local, "Actualizado Google Sheets desde cambios locales"
+
+    if respaldar_antes and not df_local.empty:
+        _respaldar_archivo(archivo_local)
+    guardar_csv(df_remoto, archivo_local, sincronizar_sheets=False)
+    st.session_state[estado_key] = {"ts": time.time()}
+    return df_remoto, "Actualizado CSV local desde Google Sheets"
+
+
+def render_panel_google_sheets(
+    df_c=None,
+    df_w=None,
+    archivo_col=None,
+    archivo_wish=None,
+    cols_col=None,
+    cols_wish=None,
+):
+    """Panel reutilizable para probar conexión, subir/bajar o sincronizar Colección y Wishlist con Google Sheets."""
+    a_col = archivo_col or globals().get("ARCHIVO_COLECCION", "mi_coleccion.csv")
+    a_wish = archivo_wish or globals().get("ARCHIVO_WISHLIST", "mi_wishlist.csv")
+    c_col = list(cols_col or _COLS_COLECCION_GS)
+    c_wish = list(cols_wish or _COLS_WISHLIST_GS)
+    sheet_id, tab_col, tab_wish = _obtener_config_sheets()
+
+    with st.expander("☁️ Google Sheets (sincronización y respaldo)", expanded=False):
+        st.caption(
+            f"Hoja configurada: `{sheet_id or 'no definida'}` · Pestañas: `{tab_col}` y `{tab_wish}`"
+        )
+        b1, b2, b3, b4 = st.columns(4)
+
+        if b1.button("🔌 Probar conexión", key="gs_btn_test", use_container_width=True):
+            try:
+                gc = obtener_cliente_sheets()
+                if not sheet_id:
+                    st.warning("Credenciales válidas, pero falta `GOOGLE_SHEET_ID`.")
+                else:
+                    sh = gc.open_by_key(sheet_id)
+                    st.success(f"Conectado a: **{sh.title}**")
+            except GoogleSheetsError as e:
+                st.error(str(e))
+
+        if b2.button("⬆️ Subir CSV → Sheets", key="gs_btn_up", use_container_width=True):
+            try:
+                d_c = df_c if df_c is not None else _cargar_datos_gs(a_col, c_col)
+                d_w = df_w if df_w is not None else _cargar_datos_gs(a_wish, c_wish)
+                escribir_pestana_sheets(d_c, tab_col, c_col)
+                escribir_pestana_sheets(d_w, tab_wish, c_wish)
+                st.session_state["aviso"] = "Colección y Wishlist subidas a Google Sheets."
+                st.rerun()
+            except GoogleSheetsError as e:
+                st.error(str(e))
+
+        if b3.button("⬇️ Bajar Sheets → CSV", key="gs_btn_down", use_container_width=True):
+            try:
+                d_c = leer_pestana_sheets(tab_col, c_col)
+                d_w = leer_pestana_sheets(tab_wish, c_wish)
+                guardar_csv(d_c, a_col, sincronizar_sheets=False)
+                guardar_csv(d_w, a_wish, sincronizar_sheets=False)
+                st.session_state[f"_gsheet_sync_meta_{tab_col}"] = {"ts": time.time()}
+                st.session_state[f"_gsheet_sync_meta_{tab_wish}"] = {"ts": time.time()}
+                st.session_state["aviso"] = "Datos descargados desde Google Sheets a los CSV locales."
+                st.rerun()
+            except GoogleSheetsError as e:
+                st.error(str(e))
+
+        if b4.button("🔄 Sincronizar", key="gs_btn_sync", use_container_width=True):
+            try:
+                _, msg_c = sincronizar_bidireccional_sheets(a_col, c_col, tab_col)
+                _, msg_w = sincronizar_bidireccional_sheets(a_wish, c_wish, tab_wish)
+                st.session_state["aviso"] = f"Sincronización completada ({msg_c}; {msg_w})."
+                st.rerun()
+            except GoogleSheetsError as e:
+                st.error(str(e))
+
 
 PAGINAS[pagina]()
