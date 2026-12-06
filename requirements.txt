@@ -5,3 +5,5 @@ openpyxl
 fpdf2
 Pillow
 google-generativeai
+gspread
+google-auth
