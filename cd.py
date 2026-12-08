@@ -218,9 +218,18 @@ def cargar_datos(archivo, columnas):
             lambda v: "0" if str(v).strip().lower() in ("0", "false", "no") else "1"
         )
     if "Lomo_3D_Pct" in df.columns:
-        df["Lomo_3D_Pct"] = df["Lomo_3D_Pct"].apply(
-            lambda v: str(v).strip() if str(v).strip() else "4.2"
-        )
+        def _norm_lomo_pct(v):
+            s = str(v).strip().replace(",", ".")
+            if not s or s.lower() == "nan":
+                return "4.2"
+            try:
+                val = float(s)
+                if abs(val - 6.5) < 1e-6:
+                    return "4.2"
+                return str(min(10.0, max(0.0, val)))
+            except ValueError:
+                return "4.2"
+        df["Lomo_3D_Pct"] = df["Lomo_3D_Pct"].apply(_norm_lomo_pct)
     defaults_3d = {
         "Vel_3D": "1.0",
         "Ang_Y_3D": "-20.0",
@@ -391,9 +400,18 @@ def _normalizar_df_sheets(df, columnas):
             lambda v: "0" if str(v).strip().lower() in ("0", "false", "no") else "1"
         )
     if "Lomo_3D_Pct" in out.columns:
-        out["Lomo_3D_Pct"] = out["Lomo_3D_Pct"].apply(
-            lambda v: str(v).strip() if str(v).strip() and str(v).strip().lower() != "nan" else "4.2"
-        )
+        def _norm_lomo_pct_sheets(v):
+            s = str(v).strip().replace(",", ".")
+            if not s or s.lower() == "nan":
+                return "4.2"
+            try:
+                val = float(s)
+                if abs(val - 6.5) < 1e-6:
+                    return "4.2"
+                return str(min(10.0, max(0.0, val)))
+            except ValueError:
+                return "4.2"
+        out["Lomo_3D_Pct"] = out["Lomo_3D_Pct"].apply(_norm_lomo_pct_sheets)
     defaults_3d = {
         "Vel_3D": "1.0",
         "Ang_Y_3D": "-20.0",
@@ -685,7 +703,7 @@ def _aplicar_guardado_3d_desde_url():
             frente_u = str(payload.get("frente_url", "") or "").strip()
             atras_u = str(payload.get("atras_url", "") or "").strip()
             lomo_on = bool(payload.get("lomo_on", True))
-            lomo_pct = float(payload.get("lomo_pct", 4.2))
+            lomo_pct = min(10.0, max(0.0, float(payload.get("lomo_pct", 4.2))))
             vel = float(payload.get("vel", 1.0))
             ang_y = float(payload.get("ang_y", -20.0))
             ang_x = float(payload.get("ang_x", 5.0))
@@ -2418,7 +2436,7 @@ def render_caja_3d(
                   <span>Recorte por lomo</span>
                   <span id="valLomoPct">4.2%</span>
                 </div>
-                <input type="range" id="rngLomoPct" min="0" max="15" step="0.1" />
+                <input type="range" id="rngLomoPct" min="0" max="10" step="0.1" />
               </div>
             </div>
 
@@ -3483,6 +3501,9 @@ def mostrar_detalles(idx):
     atras_csv = str(disco.get("Portada_3D_Atras", "") or "").strip()
     lomo_on_csv = str(disco.get("Lomo_3D_Activo", "1") or "1").strip().lower() not in ("0", "false", "no")
     lomo_pct_csv = _leer_float_col("Lomo_3D_Pct", 4.2)
+    if abs(lomo_pct_csv - 6.5) < 1e-6:
+        lomo_pct_csv = 4.2
+    lomo_pct_csv = min(10.0, max(0.0, lomo_pct_csv))
     vel_csv = _leer_float_col("Vel_3D", 1.0)
     ang_y_csv = _leer_float_col("Ang_Y_3D", -20.0)
     ang_x_csv = _leer_float_col("Ang_X_3D", 5.0)
@@ -3803,8 +3824,8 @@ def mostrar_detalles(idx):
                     st.slider(
                         "Ancho de recorte por lomo (%)",
                         min_value=0.0,
-                        max_value=15.0,
-                        value=float(st.session_state[key_3d_lomo_pct]),
+                        max_value=10.0,
+                        value=min(10.0, max(0.0, float(st.session_state[key_3d_lomo_pct]))),
                         step=0.1,
                         key=key_3d_lomo_pct,
                         disabled=not st.session_state[key_3d_lomo_on],
