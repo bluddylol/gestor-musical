@@ -2259,15 +2259,11 @@ def render_caja_3d(
             map: defaultSpineTex,
             roughness: isCardboard ? 0.88 : 0.34,
             metalness: isCardboard ? 0.0 : 0.12,
-            transparent: isJewelCase,
-            opacity: isJewelCase ? Math.max(0.25, borderOpacityCfg) : 1.0,
           }});
           const spineLeftMat = new THREE.MeshStandardMaterial({{
             map: defaultSpineTex,
             roughness: isCardboard ? 0.88 : 0.34,
             metalness: isCardboard ? 0.0 : 0.12,
-            transparent: isJewelCase,
-            opacity: isJewelCase ? Math.max(0.25, borderOpacityCfg) : 1.0,
           }});
 
           const boxGeom = new THREE.BoxGeometry(w, h, d);
@@ -2283,8 +2279,10 @@ def render_caja_3d(
             metalness: 0.05,
             side: THREE.DoubleSide,
           }});
-          const interiorGeom = new THREE.BoxGeometry(w * 0.94, h * 0.94, Math.max(0.015, d * 0.22));
+          const intDepth = Math.max(0.006, d * 0.03);
+          const interiorGeom = new THREE.BoxGeometry(w * 0.96, h * 0.96, intDepth);
           const interiorMesh = new THREE.Mesh(interiorGeom, interiorMat);
+          interiorMesh.position.set(0, 0, -d * 0.5 + intDepth * 0.5 + 0.002);
           interiorMesh.renderOrder = 1;
           interiorMesh.visible = false;
           caseGroup.add(interiorMesh);
@@ -2314,15 +2312,12 @@ def render_caja_3d(
               edgeMat.opacity = borderOpacityCfg;
               edgeMat.depthWrite = false;
               edgeMat.needsUpdate = true;
-              spineRightMat.transparent = true;
-              spineRightMat.opacity = Math.max(0.25, borderOpacityCfg);
-              spineRightMat.needsUpdate = true;
-              spineLeftMat.transparent = true;
-              spineLeftMat.opacity = Math.max(0.25, borderOpacityCfg);
-              spineLeftMat.needsUpdate = true;
               if (shellMesh && shellMesh.material) {{
-                shellMesh.material.opacity = Math.min(0.45, borderOpacityCfg * 0.45);
+                shellMesh.material.opacity = Math.min(0.35, borderOpacityCfg * 0.35);
                 shellMesh.material.needsUpdate = true;
+              }}
+              if (currentFrontSourceImg && jewel12CmEnabled) {{
+                composeFrontTexture(currentFrontSourceImg);
               }}
             }}
           }}
@@ -2334,11 +2329,15 @@ def render_caja_3d(
 
           function composeFrontTexture(sourceImg) {{
             if (!sourceImg) {{
+              frontMat.transparent = false;
+              frontMat.depthWrite = true;
               frontMat.map = defaultFrontTex;
               frontMat.needsUpdate = true;
               return;
             }}
             if (!isJewelCase || !jewel12CmEnabled) {{
+              frontMat.transparent = false;
+              frontMat.depthWrite = true;
               const tex = new THREE.Texture(sourceImg);
               tex.anisotropy = maxAniso;
               tex.colorSpace = THREE.SRGBColorSpace;
@@ -2354,34 +2353,38 @@ def render_caja_3d(
             c.width = outW;
             c.height = outH;
             const ctx = c.getContext("2d");
+            ctx.clearRect(0, 0, outW, outH);
 
             const xLeft = Math.round(outW * LEFT_FRAC);
             const wUtil = Math.round(outW * UTIL_FRAC);
             const xRight = xLeft + wUtil;
+            const borderAlpha = Math.max(0.06, Math.min(0.92, borderOpacityCfg));
 
+            // Bordes laterales del frente (~1,7 cm izquierda y ~0,5 cm derecha en 14,2 cm): translúcidos sin imagen
             const hingeGrad = ctx.createLinearGradient(0, 0, xLeft, 0);
-            hingeGrad.addColorStop(0.0, "#64748b");
-            hingeGrad.addColorStop(0.28, "#cbd5e1");
-            hingeGrad.addColorStop(0.55, "#475569");
-            hingeGrad.addColorStop(0.85, "#94a3b8");
-            hingeGrad.addColorStop(1.0, "#1e293b");
+            hingeGrad.addColorStop(0.0, `rgba(148, 163, 184, ${{(borderAlpha * 0.72).toFixed(3)}})`);
+            hingeGrad.addColorStop(0.35, `rgba(226, 232, 240, ${{(borderAlpha * 0.92).toFixed(3)}})`);
+            hingeGrad.addColorStop(0.65, `rgba(100, 116, 139, ${{(borderAlpha * 0.62).toFixed(3)}})`);
+            hingeGrad.addColorStop(1.0, `rgba(203, 213, 225, ${{(borderAlpha * 0.82).toFixed(3)}})`);
             ctx.fillStyle = hingeGrad;
             ctx.fillRect(0, 0, xLeft, outH);
 
-            ctx.fillStyle = "rgba(15, 23, 42, 0.35)";
-            ctx.fillRect(Math.round(xLeft * 0.62), 0, 3, outH);
-            ctx.fillStyle = "rgba(255, 255, 255, 0.22)";
-            ctx.fillRect(xLeft - 3, 0, 3, outH);
+            ctx.fillStyle = `rgba(255, 255, 255, ${{(borderAlpha * 0.35).toFixed(3)}})`;
+            ctx.fillRect(Math.round(xLeft * 0.58), 0, 3, outH);
 
             const rightGrad = ctx.createLinearGradient(xRight, 0, outW, 0);
-            rightGrad.addColorStop(0.0, "#cbd5e1");
-            rightGrad.addColorStop(0.5, "#94a3b8");
-            rightGrad.addColorStop(1.0, "#475569");
+            rightGrad.addColorStop(0.0, `rgba(203, 213, 225, ${{(borderAlpha * 0.82).toFixed(3)}})`);
+            rightGrad.addColorStop(0.6, `rgba(148, 163, 184, ${{(borderAlpha * 0.68).toFixed(3)}})`);
+            rightGrad.addColorStop(1.0, `rgba(100, 116, 139, ${{(borderAlpha * 0.82).toFixed(3)}})`);
             ctx.fillStyle = rightGrad;
             ctx.fillRect(xRight, 0, outW - xRight, outH);
 
+            // Área útil central de 12,0 cm sobre 14,2 cm con la carátula opaca
+            ctx.globalAlpha = 1.0;
             ctx.drawImage(sourceImg, xLeft, 0, wUtil, outH);
 
+            frontMat.transparent = true;
+            frontMat.depthWrite = false;
             const tex = new THREE.CanvasTexture(c);
             tex.anisotropy = maxAniso;
             tex.colorSpace = THREE.SRGBColorSpace;
