@@ -689,28 +689,51 @@ def _aplicar_nav_ficha_desde_url():
 _aplicar_nav_ficha_desde_url()
 
 
-def _aplicar_cargar_ediciones_3d_desde_url():
-    """Activa la carga de todas las ediciones de Discogs para el visor 3D y reabre la ficha."""
-    raw = st.query_params.get("load_editions_3d")
+def _cargar_ediciones_3d_desde_puente(idx_widget):
+    """on_change del puente oculto: al pulsar «Cargar otras ediciones de Discogs» en pantalla completa,
+    consulta Discogs y deja las ediciones listas en session_state sin recargar la página ni salir de pantalla completa."""
+    key_in = f"loaded3d_bridge_in_{idx_widget}"
+    raw = str(st.session_state.get(key_in, "") or "").strip()
     if not raw:
         return
+    st.session_state[key_in] = ""
+    ts = ""
     try:
         payload = json.loads(raw)
-        idx_p = int(payload.get("idx", -1))
-        if idx_p in df_col.index:
-            st.session_state[f"todas_ed_{idx_p}"] = True
-            st.session_state[f"fs_auto_open_{idx_p}"] = True
-            st.session_state["reabrir_ficha_idx"] = idx_p
-    except Exception:
-        pass
-    finally:
-        try:
-            del st.query_params["load_editions_3d"]
-        except Exception:
-            pass
-
-
-_aplicar_cargar_ediciones_3d_desde_url()
+        ts = str(payload.get("ts", ""))
+        if idx_widget not in df_col.index:
+            st.session_state[f"loaded3d_status_{idx_widget}"] = {
+                "ts": ts, "ok": False, "msg": "Este disco ya no está disponible.",
+            }
+            return
+        disco_ed = df_col.loc[idx_widget]
+        portada_ed = str(disco_ed.get("Portada", "") or "").strip()
+        ediciones = construir_ediciones_galeria_3d(disco_ed, portada_ed, solo_guardada=False)
+        img_store_ed = {}
+        ediciones_limpias = []
+        for ed in ediciones:
+            imgs_ed = []
+            for im in ed.get("imagenes", []):
+                u_im = str(im.get("url", "") or "").strip()
+                uri_im = str(im.get("data_uri", "") or "")
+                if u_im and not u_im.startswith("data:") and uri_im.startswith("data:image/"):
+                    img_store_ed[u_im] = uri_im
+                imgs_ed.append({"etiqueta": str(im.get("etiqueta", "") or "Imagen"), "url": u_im})
+            ediciones_limpias.append({
+                **{k: v for k, v in ed.items() if k != "imagenes"},
+                "imagenes": imgs_ed,
+            })
+        st.session_state[f"_3d_ed_pend_{idx_widget}"] = {
+            "todas_ed": True,
+            "ediciones": ediciones_limpias,
+            "img_store": img_store_ed,
+        }
+        st.session_state[f"_3d_skip_{idx_widget}"] = True
+        st.session_state[f"loaded3d_status_{idx_widget}"] = {"ts": ts, "ok": True, "msg": ""}
+    except Exception as e:
+        st.session_state[f"loaded3d_status_{idx_widget}"] = {
+            "ts": ts, "ok": False, "msg": f"No se pudieron cargar las ediciones: {e}",
+        }
 
 
 def _aplicar_payload_3d(payload, diferir=False):
@@ -2590,7 +2613,7 @@ def render_caja_3d(
           const discoIdx = {disco_idx_val};
           const galleryItems = {galeria_safe};
           const galleryEditions = {ediciones_safe};
-          const hasMoreEditions = {has_more_ed_js};
+          let hasMoreEditions = {has_more_ed_js};
           const autoOpenFs = {auto_open_fs_js};
           let selectedEditionIdx = 0;
 
@@ -2916,29 +2939,88 @@ def render_caja_3d(
             }}
           }}
 
+          function enviarCargaEdicionesPorPuente(serializedPayload) {{
+            try {{
+              const pWin = window.parent;
+              const pDoc = pWin.document;
+              const inp = pDoc.querySelector('input[aria-label="loaded3d_bridge_' + discoIdx + '"]');
+              if (!inp) return false;
+              inp.focus();
+              const setter = Object.getOwnPropertyDescriptor(pWin.HTMLInputElement.prototype, "value").set;
+              setter.call(inp, serializedPayload);
+              inp.dispatchEvent(new Event("input", {{ bubbles: true }}));
+              setTimeout(() => {{
+                inp.dispatchEvent(new KeyboardEvent("keydown", {{ key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }}));
+                inp.blur();
+                try {{ window.focus(); }} catch (_) {{}}
+              }}, 80);
+              return true;
+            }} catch (_) {{
+              return false;
+            }}
+          }}
+
+          function esperarConfirmacionEdiciones(tsStr) {{
+            let intentos = 0;
+            const timer = setInterval(() => {{
+              intentos++;
+              let marcador = null;
+              try {{
+                marcador = window.parent.document.querySelector('.loaded3d-status[data-idx="' + discoIdx + '"]');
+              }} catch (_) {{}}
+              if (marcador && marcador.getAttribute("data-ts") === tsStr) {{
+                clearInterval(timer);
+                if (marcador.getAttribute("data-ok") === "1") {{
+                  try {{
+                    const rawData = marcador.textContent || "";
+                    const parsed = rawData ? JSON.parse(rawData) : null;
+                    if (parsed) {{
+                      if (parsed.img_store && typeof parsed.img_store === "object") {{
+                        Object.assign(imgStore, parsed.img_store);
+                      }}
+                      if (Array.isArray(parsed.ediciones)) {{
+                        galleryEditions.length = 0;
+                        parsed.ediciones.forEach((ed) => galleryEditions.push(ed));
+                      }}
+                    }}
+                  }} catch (_) {{}}
+                  hasMoreEditions = false;
+                  selectedEditionIdx = 0;
+                  initEditionSelector();
+                  renderGalleryCards();
+                  fsStatusMsg.textContent = "✅ Ediciones cargadas (" + galleryEditions.length + ").";
+                  setTimeout(() => {{ fsStatusMsg.textContent = ""; }}, 3000);
+                }} else {{
+                  btnLoadAllEdFs.disabled = false;
+                  btnLoadAllEdFs.textContent = "🌐 Cargar otras ediciones de Discogs";
+                  fsStatusMsg.textContent = "⚠️ " + (marcador.getAttribute("data-msg") || "No se pudieron cargar las ediciones.");
+                  setTimeout(() => {{ fsStatusMsg.textContent = ""; }}, 8000);
+                }}
+                return;
+              }}
+              if (intentos > 150) {{
+                clearInterval(timer);
+                btnLoadAllEdFs.disabled = false;
+                btnLoadAllEdFs.textContent = "🌐 Cargar otras ediciones de Discogs";
+                fsStatusMsg.textContent = "Tiempo de espera agotado. Inténtalo de nuevo.";
+              }}
+            }}, 200);
+          }}
+
           if (btnLoadAllEdFs) {{
-            btnLoadAllEdFs.addEventListener("click", async () => {{
+            btnLoadAllEdFs.addEventListener("click", () => {{
               if (discoIdx < 0) return;
+              const ts = Date.now();
               btnLoadAllEdFs.disabled = true;
               btnLoadAllEdFs.textContent = "⏳ Cargando otras ediciones...";
               fsStatusMsg.textContent = "Consultando Discogs y descargando imágenes...";
-              try {{
-                if (document.fullscreenElement) {{
-                  await document.exitFullscreen();
-                }}
-              }} catch (_) {{}}
-              pseudoFs = false;
-              container.classList.remove("pseudo-fs", "is-fs", "drawer-open");
-              try {{
-                const targetWin = window.parent || window;
-                const u = new URL(targetWin.location.href);
-                u.searchParams.set("load_editions_3d", JSON.stringify({{ idx: discoIdx }}));
-                targetWin.location.href = u.toString();
-              }} catch (_) {{
-                btnLoadAllEdFs.disabled = false;
-                btnLoadAllEdFs.textContent = "🌐 Cargar otras ediciones de Discogs";
-                fsStatusMsg.textContent = "No se pudo recargar la vista.";
+              if (enviarCargaEdicionesPorPuente(JSON.stringify({{ idx: discoIdx, ts: ts }}))) {{
+                esperarConfirmacionEdiciones(String(ts));
+                return;
               }}
+              btnLoadAllEdFs.disabled = false;
+              btnLoadAllEdFs.textContent = "🌐 Cargar otras ediciones de Discogs";
+              fsStatusMsg.textContent = "No se pudo conectar con la ficha.";
             }});
           }}
 
@@ -3541,11 +3623,17 @@ def mostrar_detalles(idx):
     # Guardado desde el visor sin recarga: la ejecución provocada por el propio guardado NO debe cambiar los valores
     # iniciales del visor (el iframe se regeneraría y saldría de pantalla completa). Se aplican en la siguiente.
     key_3d_pend = f"_3d_pend_{idx}"
+    key_3d_ed_pend = f"_3d_ed_pend_{idx}"
     key_3d_skip = f"_3d_skip_{idx}"
     rerun_por_guardado = bool(st.session_state.pop(key_3d_skip, False))
-    if not rerun_por_guardado and st.session_state.get(key_3d_pend):
-        for _k_pend, _v_pend in st.session_state.pop(key_3d_pend).items():
-            st.session_state[_k_pend] = _v_pend
+    if not rerun_por_guardado:
+        if st.session_state.get(key_3d_pend):
+            for _k_pend, _v_pend in st.session_state.pop(key_3d_pend).items():
+                st.session_state[_k_pend] = _v_pend
+        if st.session_state.get(key_3d_ed_pend):
+            _ed_p = st.session_state.pop(key_3d_ed_pend)
+            if _ed_p.get("todas_ed"):
+                st.session_state[f"todas_ed_{idx}"] = True
 
     if key_3d_frente not in st.session_state:
         st.session_state[key_3d_frente] = frente_csv or portada_guardada
@@ -3641,20 +3729,40 @@ def mostrar_detalles(idx):
                 has_more_editions=hay_mas_ediciones_fs,
                 auto_open_fs=auto_abrir_fs_ficha,
             )
-            # Puente del visor 3D (guardar sin recargar la página): campo de texto fuera de pantalla + marcador de estado.
+            # Puente del visor 3D (guardar y cargar ediciones sin recargar la página): campos fuera de pantalla + marcadores.
             key_bridge_in = f"save3d_bridge_in_{idx}"
+            key_ed_bridge_in = f"loaded3d_bridge_in_{idx}"
             _est_3d = st.session_state.get(f"save3d_status_{idx}") or {}
+            _est_ed_3d = st.session_state.get(f"loaded3d_status_{idx}") or {}
+            _ed_pend_data = st.session_state.get(key_3d_ed_pend) or {}
+            _ed_json_payload = (
+                json.dumps(
+                    {
+                        "ediciones": _ed_pend_data.get("ediciones", []),
+                        "img_store": _ed_pend_data.get("img_store", {}),
+                    }
+                ).replace("</", "<\/")
+                if _est_ed_3d.get("ok") and _ed_pend_data
+                else ""
+            )
             _css_oculto = "position:fixed !important;left:-9999px !important;top:0 !important;width:1px !important;height:1px !important;opacity:0 !important;overflow:hidden !important;pointer-events:none !important;"
             st.markdown(
                 "<style>"
                 f".st-key-{key_bridge_in}{{{_css_oculto}}}"
+                f".st-key-{key_ed_bridge_in}{{{_css_oculto}}}"
                 f"[data-testid=\"stElementContainer\"]:has(input[aria-label=\"save3d_bridge_{idx}\"]){{{_css_oculto}}}"
                 f".element-container:has(input[aria-label=\"save3d_bridge_{idx}\"]){{{_css_oculto}}}"
+                f"[data-testid=\"stElementContainer\"]:has(input[aria-label=\"loaded3d_bridge_{idx}\"]){{{_css_oculto}}}"
+                f".element-container:has(input[aria-label=\"loaded3d_bridge_{idx}\"]){{{_css_oculto}}}"
                 f"[data-testid=\"stElementContainer\"]:has(.save3d-status){{{_css_oculto}}}"
                 f".element-container:has(.save3d-status){{{_css_oculto}}}"
+                f"[data-testid=\"stElementContainer\"]:has(.loaded3d-status){{{_css_oculto}}}"
+                f".element-container:has(.loaded3d-status){{{_css_oculto}}}"
                 "</style>"
                 f"<div class=\"save3d-status\" data-idx=\"{idx}\" data-ts=\"{_html_mod.escape(str(_est_3d.get('ts', '')), quote=True)}\" "
-                f"data-ok=\"{1 if _est_3d.get('ok') else 0}\" data-msg=\"{_html_mod.escape(str(_est_3d.get('msg', '')), quote=True)}\"></div>",
+                f"data-ok=\"{1 if _est_3d.get('ok') else 0}\" data-msg=\"{_html_mod.escape(str(_est_3d.get('msg', '')), quote=True)}\"></div>"
+                f"<div class=\"loaded3d-status\" data-idx=\"{idx}\" data-ts=\"{_html_mod.escape(str(_est_ed_3d.get('ts', '')), quote=True)}\" "
+                f"data-ok=\"{1 if _est_ed_3d.get('ok') else 0}\" data-msg=\"{_html_mod.escape(str(_est_ed_3d.get('msg', '')), quote=True)}\">{_ed_json_payload}</div>",
                 unsafe_allow_html=True,
             )
             st.text_input(
@@ -3662,6 +3770,13 @@ def mostrar_detalles(idx):
                 key=key_bridge_in,
                 label_visibility="collapsed",
                 on_change=_guardar_payload_3d_desde_puente,
+                args=(idx,),
+            )
+            st.text_input(
+                f"loaded3d_bridge_{idx}",
+                key=key_ed_bridge_in,
+                label_visibility="collapsed",
+                on_change=_cargar_ediciones_3d_desde_puente,
                 args=(idx,),
             )
             if st.button("🎨 Cambiar a carátula digital", key=f"dig_fix_{idx}", use_container_width=True):
