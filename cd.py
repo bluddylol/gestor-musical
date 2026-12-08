@@ -1,5 +1,6 @@
 import glob
 import hashlib
+import html as _html_mod
 import json
 import os
 import re
@@ -712,52 +713,99 @@ def _aplicar_cargar_ediciones_3d_desde_url():
 _aplicar_cargar_ediciones_3d_desde_url()
 
 
+def _aplicar_payload_3d(payload, diferir=False):
+    """Guarda en df_col, CSV y Sheets los ajustes recibidos desde el visor 3D. Devuelve (ok, mensaje).
+
+    diferir=True: los valores iniciales del visor (session_state) NO se tocan en esta ejecución; quedan pendientes
+    en `_3d_pend_{idx}` y se aplican en la siguiente ejecución distinta del guardado. Así el HTML del visor no
+    cambia, el iframe no se regenera y el visor sigue en pantalla completa (sin parpadeo)."""
+    idx_p = int(payload.get("idx", -1))
+    if idx_p not in df_col.index:
+        return False, "Este disco ya no está disponible en la colección."
+    frente_u = str(payload.get("frente_url", "") or "").strip()
+    atras_u = str(payload.get("atras_url", "") or "").strip()
+    lomo_on = bool(payload.get("lomo_on", True))
+    lomo_pct = float(payload.get("lomo_pct", 4.3))
+    vel = float(payload.get("vel", 1.0))
+    ang_y = float(payload.get("ang_y", -20.0))
+    ang_x = float(payload.get("ang_x", 5.0))
+    zoom = float(payload.get("zoom", 4.05))
+    brillo = float(payload.get("brillo", 1.15))
+    giro_ini = bool(payload.get("giro_ini", True))
+
+    valores = {}
+    if frente_u:
+        df_col.loc[idx_p, "Portada_3D_Frente"] = frente_u
+        valores[f"3d_frente_url_{idx_p}"] = frente_u
+    df_col.loc[idx_p, "Portada_3D_Atras"] = atras_u if atras_u else "__NONE__"
+    valores[f"3d_atras_url_{idx_p}"] = atras_u
+    df_col.loc[idx_p, "Lomo_3D_Activo"] = "1" if lomo_on else "0"
+    valores[f"3d_lomo_on_{idx_p}"] = lomo_on
+    df_col.loc[idx_p, "Lomo_3D_Pct"] = str(lomo_pct)
+    valores[f"3d_lomo_pct_{idx_p}"] = lomo_pct
+    df_col.loc[idx_p, "Vel_3D"] = str(vel)
+    valores[f"3d_vel_{idx_p}"] = vel
+    df_col.loc[idx_p, "Ang_Y_3D"] = str(ang_y)
+    valores[f"3d_ang_y_{idx_p}"] = ang_y
+    df_col.loc[idx_p, "Ang_X_3D"] = str(ang_x)
+    valores[f"3d_ang_x_{idx_p}"] = ang_x
+    df_col.loc[idx_p, "Zoom_3D"] = str(zoom)
+    valores[f"3d_zoom_{idx_p}"] = zoom
+    df_col.loc[idx_p, "Brillo_3D"] = str(brillo)
+    valores[f"3d_brillo_{idx_p}"] = brillo
+    df_col.loc[idx_p, "Giro_Ini_3D"] = "1" if giro_ini else "0"
+    valores[f"3d_giro_ini_{idx_p}"] = giro_ini
+
+    guardar_csv(df_col, ARCHIVO_COLECCION)
+
+    if diferir:
+        st.session_state[f"_3d_pend_{idx_p}"] = valores
+        st.session_state[f"_3d_skip_{idx_p}"] = True
+    else:
+        for _k, _v in valores.items():
+            st.session_state[_k] = _v
+    return True, ""
+
+
+def _guardar_payload_3d_desde_puente(idx_widget):
+    """on_change del campo oculto de la ficha: el visor 3D escribe ahí el JSON al pulsar «Guardar en la ficha»,
+    sin recargar la página. El resultado se publica en `save3d_status_{idx}` y la ficha lo expone en un marcador
+    oculto que el visor consulta para mostrar «Guardado» o el error."""
+    key_in = f"save3d_bridge_in_{idx_widget}"
+    raw = str(st.session_state.get(key_in, "") or "").strip()
+    if not raw:
+        return
+    st.session_state[key_in] = ""
+    ts = ""
+    try:
+        payload = json.loads(raw)
+        ts = str(payload.get("ts", ""))
+        st.session_state.pop("aviso_error", None)  # evita tomar como fallo un aviso viejo
+        ok, msg = _aplicar_payload_3d(payload, diferir=True)
+        if ok and "aviso_error" in st.session_state:
+            ok, msg = False, str(st.session_state.pop("aviso_error"))
+    except Exception as e:
+        ok, msg = False, f"No se pudieron guardar los ajustes 3D: {e}"
+    st.session_state[f"save3d_status_{idx_widget}"] = {"ts": ts, "ok": bool(ok), "msg": str(msg)}
+
+
 def _aplicar_guardado_3d_desde_url():
-    """Aplica cambios del editor 3D en pantalla completa enviados vía query_params."""
+    """Respaldo: aplica el guardado del visor 3D enviado vía query_params (recarga la página)."""
     raw = st.query_params.get("save_3d")
     if not raw:
         return
     try:
         payload = json.loads(raw)
+        ok, msg = _aplicar_payload_3d(payload, diferir=False)
         idx_p = int(payload.get("idx", -1))
-        if idx_p in df_col.index:
-            frente_u = str(payload.get("frente_url", "") or "").strip()
-            atras_u = str(payload.get("atras_url", "") or "").strip()
-            lomo_on = bool(payload.get("lomo_on", True))
-            lomo_pct = float(payload.get("lomo_pct", 4.3))
-            vel = float(payload.get("vel", 1.0))
-            ang_y = float(payload.get("ang_y", -20.0))
-            ang_x = float(payload.get("ang_x", 5.0))
-            zoom = float(payload.get("zoom", 4.05))
-            brillo = float(payload.get("brillo", 1.15))
-            giro_ini = bool(payload.get("giro_ini", True))
-
-            if frente_u:
-                df_col.loc[idx_p, "Portada_3D_Frente"] = frente_u
-                st.session_state[f"3d_frente_url_{idx_p}"] = frente_u
-            df_col.loc[idx_p, "Portada_3D_Atras"] = atras_u if atras_u else "__NONE__"
-            st.session_state[f"3d_atras_url_{idx_p}"] = atras_u
-            df_col.loc[idx_p, "Lomo_3D_Activo"] = "1" if lomo_on else "0"
-            st.session_state[f"3d_lomo_on_{idx_p}"] = lomo_on
-            df_col.loc[idx_p, "Lomo_3D_Pct"] = str(lomo_pct)
-            st.session_state[f"3d_lomo_pct_{idx_p}"] = lomo_pct
-            df_col.loc[idx_p, "Vel_3D"] = str(vel)
-            st.session_state[f"3d_vel_{idx_p}"] = vel
-            df_col.loc[idx_p, "Ang_Y_3D"] = str(ang_y)
-            st.session_state[f"3d_ang_y_{idx_p}"] = ang_y
-            df_col.loc[idx_p, "Ang_X_3D"] = str(ang_x)
-            st.session_state[f"3d_ang_x_{idx_p}"] = ang_x
-            df_col.loc[idx_p, "Zoom_3D"] = str(zoom)
-            st.session_state[f"3d_zoom_{idx_p}"] = zoom
-            df_col.loc[idx_p, "Brillo_3D"] = str(brillo)
-            st.session_state[f"3d_brillo_{idx_p}"] = brillo
-            df_col.loc[idx_p, "Giro_Ini_3D"] = "1" if giro_ini else "0"
-            st.session_state[f"3d_giro_ini_{idx_p}"] = giro_ini
-
-            guardar_csv(df_col, ARCHIVO_COLECCION)
+        if ok:
             if "aviso_error" not in st.session_state:
                 st.session_state[f"3d_guardado_msg_{idx_p}"] = "Ajustes 3D y portada guardados en Google Sheets."
             st.session_state["reabrir_ficha_idx"] = idx_p
+            # La recarga saca al visor de pantalla completa: se pide que se reabra solo.
+            st.session_state[f"fs_auto_open_{idx_p}"] = True
+        else:
+            st.session_state["aviso_error"] = msg
     except Exception as e:
         st.session_state["aviso_error"] = f"No se pudieron guardar los ajustes 3D: {e}"
     finally:
@@ -2868,51 +2916,24 @@ def render_caja_3d(
             }}
           }}
 
-          function persistFsState() {{
-            if (discoIdx < 0) return;
-            try {{
-              const stateObj = {{
-                idx: discoIdx,
-                drawerOpen: container.classList.contains("drawer-open"),
-                pseudoFs: Boolean(pseudoFs),
-                wasNativeFs: Boolean(document.fullscreenElement || (window.parent && window.parent.document && window.parent.document.fullscreenElement)),
-                frenteUrl: currentFrontRawUrl,
-                atrasUrl: currentBackRawUrl,
-                lomoOn: useSpineFromBack,
-                lomoPct: Math.round(spineFracCfg * 1000) / 10,
-                vel: Math.round(spinSpeedMult * 10) / 10,
-                angY: Math.round((initYaw * 180) / Math.PI),
-                angX: Math.round((initPitch * 180) / Math.PI),
-                zoom: Math.round(currentDist * 100) / 100,
-                brillo: Math.round(brightnessMult * 100) / 100,
-                giroIni: spinning,
-                selectedEditionIdx: selectedEditionIdx,
-              }};
-              (window.parent || window).sessionStorage.setItem("cd3d_fs_state_" + discoIdx, JSON.stringify(stateObj));
-            }} catch (_) {{}}
-          }}
-
           if (btnLoadAllEdFs) {{
-            btnLoadAllEdFs.addEventListener("click", () => {{
+            btnLoadAllEdFs.addEventListener("click", async () => {{
               if (discoIdx < 0) return;
               btnLoadAllEdFs.disabled = true;
               btnLoadAllEdFs.textContent = "⏳ Cargando otras ediciones...";
               fsStatusMsg.textContent = "Consultando Discogs y descargando imágenes...";
-              persistFsState();
               try {{
-                const targetWin = window.parent || window;
-                const u = new URL(targetWin.location.href);
-                u.searchParams.set("load_editions_3d", JSON.stringify({{ idx: discoIdx }}));
-                targetWin.history.replaceState({{}}, "", u.toString());
-                // Disparamos un evento/mensaje o re-sincronización sin perder fullscreen si el navegador lo permite,
-                // y si Streamlit requiere rerun, conservamos pseudoFs / fullscreen en el re-montaje.
-                targetWin.dispatchEvent(new PopStateEvent("popstate"));
+                if (document.fullscreenElement) {{
+                  await document.exitFullscreen();
+                }}
               }} catch (_) {{}}
+              pseudoFs = false;
+              container.classList.remove("pseudo-fs", "is-fs", "drawer-open");
               try {{
                 const targetWin = window.parent || window;
                 const u = new URL(targetWin.location.href);
                 u.searchParams.set("load_editions_3d", JSON.stringify({{ idx: discoIdx }}));
-                targetWin.location.replace(u.toString());
+                targetWin.location.href = u.toString();
               }} catch (_) {{
                 btnLoadAllEdFs.disabled = false;
                 btnLoadAllEdFs.textContent = "🌐 Cargar otras ediciones de Discogs";
@@ -3051,6 +3072,56 @@ def render_caja_3d(
             setTimeout(() => {{ fsStatusMsg.textContent = ""; }}, 2200);
           }});
 
+          function enviarGuardadoPorPuente(serializedPayload) {{
+            try {{
+              const pWin = window.parent;
+              const pDoc = pWin.document;
+              const inp = pDoc.querySelector('input[aria-label="save3d_bridge_' + discoIdx + '"]');
+              if (!inp) return false;
+              // Streamlit solo envía el valor de un text_input al perder el foco o con Enter.
+              inp.focus();
+              const setter = Object.getOwnPropertyDescriptor(pWin.HTMLInputElement.prototype, "value").set;
+              setter.call(inp, serializedPayload);
+              inp.dispatchEvent(new Event("input", {{ bubbles: true }}));
+              setTimeout(() => {{
+                inp.dispatchEvent(new KeyboardEvent("keydown", {{ key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }}));
+                inp.blur();
+                try {{ window.focus(); }} catch (_) {{}}
+              }}, 80);
+              return true;
+            }} catch (_) {{
+              return false;
+            }}
+          }}
+
+          function esperarConfirmacionGuardado(tsStr) {{
+            let intentos = 0;
+            const timer = setInterval(() => {{
+              intentos++;
+              let marcador = null;
+              try {{
+                marcador = window.parent.document.querySelector('.save3d-status[data-idx="' + discoIdx + '"]');
+              }} catch (_) {{}}
+              if (marcador && marcador.getAttribute("data-ts") === tsStr) {{
+                clearInterval(timer);
+                btnSaveFs.disabled = false;
+                if (marcador.getAttribute("data-ok") === "1") {{
+                  fsStatusMsg.textContent = "✅ Guardado en la ficha.";
+                  setTimeout(() => {{ fsStatusMsg.textContent = ""; }}, 3000);
+                }} else {{
+                  fsStatusMsg.textContent = "⚠️ " + (marcador.getAttribute("data-msg") || "No se pudo guardar.");
+                  setTimeout(() => {{ fsStatusMsg.textContent = ""; }}, 9000);
+                }}
+                return;
+              }}
+              if (intentos > 75) {{
+                clearInterval(timer);
+                btnSaveFs.disabled = false;
+                fsStatusMsg.textContent = "Sin respuesta de la ficha. Inténtalo de nuevo.";
+              }}
+            }}, 200);
+          }}
+
           btnSaveFs.addEventListener("click", async () => {{
             if (discoIdx < 0) {{
               fsStatusMsg.textContent = "Vista previa actualizada.";
@@ -3058,6 +3129,7 @@ def render_caja_3d(
             }}
             const payload = {{
               idx: discoIdx,
+              ts: Date.now(),
               frente_url: currentFrontRawUrl,
               atras_url: currentBackRawUrl,
               lomo_on: useSpineFromBack,
@@ -3070,6 +3142,17 @@ def render_caja_3d(
               giro_ini: spinning,
             }};
             fsStatusMsg.textContent = "Guardando en ficha...";
+
+            // 1) Sin recargar: el visor se queda en pantalla completa.
+            btnSaveFs.disabled = true;
+            if (enviarGuardadoPorPuente(JSON.stringify(payload))) {{
+              esperarConfirmacionGuardado(String(payload.ts));
+              return;
+            }}
+            btnSaveFs.disabled = false;
+
+            // 2) Respaldo (si no se encuentra el campo oculto): recarga con ?save_3d=..., sale de pantalla completa
+            //    y Python lo reabre solo.
             try {{
               if (document.fullscreenElement) {{
                 await document.exitFullscreen();
@@ -3094,7 +3177,6 @@ def render_caja_3d(
               : !container.classList.contains("drawer-open");
             container.classList.toggle("drawer-open", next);
             fsTabArrow.textContent = next ? "▶" : "◀";
-            persistFsState();
           }}
 
           fsDrawerTab.addEventListener("click", () => toggleDrawer());
@@ -3289,63 +3371,13 @@ def render_caja_3d(
 
           window.addEventListener("resize", resizeRenderer);
 
-          let restoredState = null;
-          if (discoIdx >= 0) {{
-            try {{
-              const rawSt = (window.parent || window).sessionStorage.getItem("cd3d_fs_state_" + discoIdx);
-              if (rawSt) {{
-                restoredState = JSON.parse(rawSt);
-                (window.parent || window).sessionStorage.removeItem("cd3d_fs_state_" + discoIdx);
-              }}
-            }} catch (_) {{}}
-          }}
-
-          if (restoredState) {{
-            if (typeof restoredState.lomoOn === "boolean") useSpineFromBack = restoredState.lomoOn;
-            if (typeof restoredState.lomoPct === "number") spineFracCfg = restoredState.lomoPct / 100.0;
-            if (typeof restoredState.vel === "number") spinSpeedMult = restoredState.vel;
-            if (typeof restoredState.angY === "number") {{
-              initYaw = (restoredState.angY * Math.PI) / 180.0;
-              caseGroup.rotation.y = initYaw;
-            }}
-            if (typeof restoredState.angX === "number") {{
-              initPitch = Math.max(-0.85, Math.min(0.85, (restoredState.angX * Math.PI) / 180.0));
-              caseGroup.rotation.x = initPitch;
-            }}
-            if (typeof restoredState.zoom === "number") currentDist = restoredState.zoom;
-            if (typeof restoredState.brillo === "number") applyBrightness(restoredState.brillo);
-            if (typeof restoredState.giroIni === "boolean") spinning = restoredState.giroIni;
-            if (typeof restoredState.selectedEditionIdx === "number" && restoredState.selectedEditionIdx < galleryEditions.length) {{
-              selectedEditionIdx = restoredState.selectedEditionIdx;
-            }}
-            applyBackAndSpineMapping();
-            syncDrawerControlsFromState();
-            initEditionSelector();
-            renderGalleryCards();
-          }}
-
-          if (autoOpenFs || restoredState) {{
-            const shouldOpenDrawer = restoredState ? Boolean(restoredState.drawerOpen) : true;
-            const shouldPseudoFs = restoredState ? Boolean(restoredState.pseudoFs || restoredState.wasNativeFs) : true;
-            setTimeout(async () => {{
-              if (shouldPseudoFs) {{
-                pseudoFs = true;
-                container.classList.add("pseudo-fs");
-              }}
+          if (autoOpenFs) {{
+            setTimeout(() => {{
+              pseudoFs = true;
+              container.classList.add("pseudo-fs");
               updateFsState();
-              if (shouldOpenDrawer) {{
-                toggleDrawer(true);
-              }}
+              toggleDrawer(true);
               setTimeout(resizeRenderer, 60);
-              if (restoredState && restoredState.wasNativeFs && !document.fullscreenElement && container.requestFullscreen) {{
-                try {{
-                  await container.requestFullscreen();
-                  updateFsState();
-                  setTimeout(resizeRenderer, 60);
-                }} catch (_) {{
-                  // Si el navegador bloquea requestFullscreen automático sin gesto directo, pseudo-fs ya cubre toda la pantalla
-                }}
-              }}
             }}, 80);
           }}
 
@@ -3506,6 +3538,15 @@ def mostrar_detalles(idx):
     brillo_csv = _leer_float_col("Brillo_3D", 1.15)
     giro_ini_csv = str(disco.get("Giro_Ini_3D", "1") or "1").strip().lower() not in ("0", "false", "no")
 
+    # Guardado desde el visor sin recarga: la ejecución provocada por el propio guardado NO debe cambiar los valores
+    # iniciales del visor (el iframe se regeneraría y saldría de pantalla completa). Se aplican en la siguiente.
+    key_3d_pend = f"_3d_pend_{idx}"
+    key_3d_skip = f"_3d_skip_{idx}"
+    rerun_por_guardado = bool(st.session_state.pop(key_3d_skip, False))
+    if not rerun_por_guardado and st.session_state.get(key_3d_pend):
+        for _k_pend, _v_pend in st.session_state.pop(key_3d_pend).items():
+            st.session_state[_k_pend] = _v_pend
+
     if key_3d_frente not in st.session_state:
         st.session_state[key_3d_frente] = frente_csv or portada_guardada
     if key_3d_atras not in st.session_state:
@@ -3568,7 +3609,12 @@ def mostrar_detalles(idx):
             for im_fs in ediciones_fs[0].get("imagenes", []):
                 galeria_fs.append({"etiqueta": im_fs["etiqueta"], "url": im_fs["url"]})
         hay_mas_ediciones_fs = not cargar_todas
-        auto_abrir_fs_ficha = bool(st.session_state.pop(f"fs_auto_open_{idx}", False))
+        key_3d_last_ao = f"_3d_last_ao_{idx}"
+        if rerun_por_guardado:
+            auto_abrir_fs_ficha = bool(st.session_state.get(key_3d_last_ao, False))  # mismo HTML que antes
+        else:
+            auto_abrir_fs_ficha = bool(st.session_state.pop(f"fs_auto_open_{idx}", False))
+            st.session_state[key_3d_last_ao] = auto_abrir_fs_ficha
 
         c_img, c_info = st.columns([1.25, 1.75])
         with c_img:
@@ -3594,6 +3640,29 @@ def mostrar_detalles(idx):
                 ediciones_galeria=ediciones_fs,
                 has_more_editions=hay_mas_ediciones_fs,
                 auto_open_fs=auto_abrir_fs_ficha,
+            )
+            # Puente del visor 3D (guardar sin recargar la página): campo de texto fuera de pantalla + marcador de estado.
+            key_bridge_in = f"save3d_bridge_in_{idx}"
+            _est_3d = st.session_state.get(f"save3d_status_{idx}") or {}
+            _css_oculto = "position:fixed !important;left:-9999px !important;top:0 !important;width:1px !important;height:1px !important;opacity:0 !important;overflow:hidden !important;pointer-events:none !important;"
+            st.markdown(
+                "<style>"
+                f".st-key-{key_bridge_in}{{{_css_oculto}}}"
+                f"[data-testid=\"stElementContainer\"]:has(input[aria-label=\"save3d_bridge_{idx}\"]){{{_css_oculto}}}"
+                f".element-container:has(input[aria-label=\"save3d_bridge_{idx}\"]){{{_css_oculto}}}"
+                f"[data-testid=\"stElementContainer\"]:has(.save3d-status){{{_css_oculto}}}"
+                f".element-container:has(.save3d-status){{{_css_oculto}}}"
+                "</style>"
+                f"<div class=\"save3d-status\" data-idx=\"{idx}\" data-ts=\"{_html_mod.escape(str(_est_3d.get('ts', '')), quote=True)}\" "
+                f"data-ok=\"{1 if _est_3d.get('ok') else 0}\" data-msg=\"{_html_mod.escape(str(_est_3d.get('msg', '')), quote=True)}\"></div>",
+                unsafe_allow_html=True,
+            )
+            st.text_input(
+                f"save3d_bridge_{idx}",
+                key=key_bridge_in,
+                label_visibility="collapsed",
+                on_change=_guardar_payload_3d_desde_puente,
+                args=(idx,),
             )
             if st.button("🎨 Cambiar a carátula digital", key=f"dig_fix_{idx}", use_container_width=True):
                 nueva_portada = buscar_portada_digital(disco["Artista"], disco["Álbum"], tamano=1000)
