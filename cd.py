@@ -3003,13 +3003,34 @@ def render_caja_3d(
                 const btns = Array.from(pDoc.querySelectorAll('button'));
                 const targetBtn = btns.find((b) => (b.innerText || b.textContent || "").trim() === `apply_save_3d_${{discoIdx}}`);
                 if (targetInput && targetBtn) {{
+                  const boxIn = targetInput.closest('[data-testid="stTextInput"]');
+                  if (boxIn && boxIn.style.display === "none") {{
+                    boxIn.style.display = "block";
+                    boxIn.style.position = "fixed";
+                    boxIn.style.left = "-9999px";
+                    boxIn.style.top = "0";
+                    boxIn.style.width = "1px";
+                    boxIn.style.height = "1px";
+                    boxIn.style.opacity = "0";
+                  }}
                   const nativeSetter = Object.getOwnPropertyDescriptor(pWin.HTMLInputElement.prototype, "value").set;
                   nativeSetter.call(targetInput, serializedPayload);
                   targetInput.dispatchEvent(new Event("input", {{ bubbles: true }}));
                   targetInput.dispatchEvent(new Event("change", {{ bubbles: true }}));
+                  targetInput.dispatchEvent(new pWin.KeyboardEvent("keydown", {{
+                    key: "Enter",
+                    code: "Enter",
+                    keyCode: 13,
+                    which: 13,
+                    bubbles: true,
+                    cancelable: true,
+                  }}));
+                  targetInput.dispatchEvent(new Event("blur", {{ bubbles: true }}));
                   setTimeout(() => {{
-                    targetBtn.click();
-                  }}, 40);
+                    if (pDoc.body.contains(targetBtn)) {{
+                      targetBtn.click();
+                    }}
+                  }}, 120);
                   return true;
                 }}
               }}
@@ -3621,43 +3642,54 @@ def mostrar_detalles(idx):
     # Puente oculto para recibir "Guardar en la ficha" desde pantalla completa 3D sin recargar toda la página
     key_bridge_in = f"bridge_3d_in_{idx}"
     key_bridge_btn = f"bridge_3d_btn_{idx}"
+    key_bridge_clear = f"_clear_bridge_3d_{idx}"
+    if st.session_state.pop(key_bridge_clear, False):
+        st.session_state[key_bridge_in] = ""
+
+    def _procesar_puente_3d(desde_callback=False):
+        raw_val = str(st.session_state.get(key_bridge_in, "") or "").strip()
+        if not raw_val:
+            return False
+        try:
+            payload_b = json.loads(raw_val)
+            mantener = bool(payload_b.get("mantener_fs", True))
+            if _aplicar_payload_3d(payload_b, mantener_fs=mantener):
+                if desde_callback:
+                    st.session_state[key_bridge_in] = ""
+                else:
+                    st.session_state[key_bridge_clear] = True
+                return True
+        except Exception as e_b:
+            st.session_state["aviso_error"] = f"No se pudieron guardar los ajustes 3D: {e_b}"
+        return False
+
     st.markdown(
         f"""
         <style>
-        div[data-testid="stTextInput"]:has(input[aria-label="save_3d_bridge_{idx}"]),
-        div[data-testid="stButton"]:has(button[kind="secondary"] p:only-child) {{
-        }}
-        .bridge-3d-hidden-{idx} {{
-            position: absolute !important;
+        div[data-testid="stTextInput"]:has(input[aria-label="save_3d_bridge_{idx}"]) {{
+            position: fixed !important;
+            left: -9999px !important;
+            top: 0 !important;
             width: 1px !important;
             height: 1px !important;
             overflow: hidden !important;
             opacity: 0 !important;
             pointer-events: none !important;
-            margin: 0 !important;
-            padding: 0 !important;
         }}
         </style>
         """,
         unsafe_allow_html=True,
     )
     with st.container():
-        raw_bridge = st.text_input(
+        st.text_input(
             f"save_3d_bridge_{idx}",
             key=key_bridge_in,
             label_visibility="collapsed",
+            on_change=lambda: _procesar_puente_3d(desde_callback=True),
         )
         if st.button(f"apply_save_3d_{idx}", key=key_bridge_btn):
-            raw_val = str(st.session_state.get(key_bridge_in, "") or "").strip()
-            if raw_val:
-                try:
-                    payload_b = json.loads(raw_val)
-                    mantener = bool(payload_b.get("mantener_fs", True))
-                    if _aplicar_payload_3d(payload_b, mantener_fs=mantener):
-                        st.session_state[key_bridge_in] = ""
-                        _refrescar_dialogo(idx)
-                except Exception as e_b:
-                    st.error(f"No se pudieron guardar los ajustes 3D: {e_b}")
+            if _procesar_puente_3d(desde_callback=False):
+                _refrescar_dialogo(idx)
 
     components.html(
         f"""
@@ -3668,12 +3700,30 @@ def mostrar_detalles(idx):
                 const inp = doc.querySelector('input[aria-label="save_3d_bridge_{idx}"]');
                 if (inp) {{
                     const box = inp.closest('[data-testid="stTextInput"]');
-                    if (box) box.style.display = "none";
+                    if (box) {{
+                        box.style.position = "fixed";
+                        box.style.left = "-9999px";
+                        box.style.top = "0";
+                        box.style.width = "1px";
+                        box.style.height = "1px";
+                        box.style.overflow = "hidden";
+                        box.style.opacity = "0";
+                        box.style.pointerEvents = "none";
+                    }}
                 }}
                 doc.querySelectorAll('button').forEach((b) => {{
                     if ((b.innerText || b.textContent || "").trim() === "apply_save_3d_{idx}") {{
                         const wrapBtn = b.closest('[data-testid="stButton"]');
-                        if (wrapBtn) wrapBtn.style.display = "none";
+                        if (wrapBtn) {{
+                            wrapBtn.style.position = "fixed";
+                            wrapBtn.style.left = "-9999px";
+                            wrapBtn.style.top = "0";
+                            wrapBtn.style.width = "1px";
+                            wrapBtn.style.height = "1px";
+                            wrapBtn.style.overflow = "hidden";
+                            wrapBtn.style.opacity = "0";
+                            wrapBtn.style.pointerEvents = "none";
+                        }}
                     }}
                 }});
             }}
