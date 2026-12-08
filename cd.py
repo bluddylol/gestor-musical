@@ -2769,7 +2769,18 @@ def render_caja_3d(
                 frontMat.needsUpdate = true;
               }},
               undefined,
-              () => {{}}
+              () => {{
+                const imgEl = new Image();
+                imgEl.onload = () => {{
+                  const tex2 = new THREE.Texture(imgEl);
+                  tex2.anisotropy = maxAniso;
+                  tex2.colorSpace = THREE.SRGBColorSpace;
+                  tex2.needsUpdate = true;
+                  frontMat.map = tex2;
+                  frontMat.needsUpdate = true;
+                }};
+                imgEl.src = srcUrl;
+              }}
             );
           }}
 
@@ -2789,7 +2800,18 @@ def render_caja_3d(
                 applyBackAndSpineMapping();
               }},
               undefined,
-              () => {{}}
+              () => {{
+                const imgEl = new Image();
+                imgEl.onload = () => {{
+                  const tex2 = new THREE.Texture(imgEl);
+                  tex2.anisotropy = maxAniso;
+                  tex2.colorSpace = THREE.SRGBColorSpace;
+                  tex2.needsUpdate = true;
+                  currentBackTex = tex2;
+                  applyBackAndSpineMapping();
+                }};
+                imgEl.src = srcUrl;
+              }}
             );
           }}
 
@@ -3155,6 +3177,48 @@ def render_caja_3d(
             }}
           }}
 
+          async function requestRealFullscreen() {{
+            const targets = [];
+            try {{
+              if (window.frameElement && typeof window.frameElement.requestFullscreen === "function") {{
+                targets.push(window.frameElement);
+              }}
+            }} catch (_) {{}}
+            if (typeof container.requestFullscreen === "function") {{
+              targets.push(container);
+            }}
+            for (const el of targets) {{
+              try {{
+                const req = el.requestFullscreen || el.webkitRequestFullscreen;
+                if (typeof req === "function") {{
+                  const res = req.call(el);
+                  if (res && typeof res.then === "function") {{
+                    await res;
+                  }}
+                  if (isNativeFullscreen()) return true;
+                }}
+              }} catch (_) {{}}
+            }}
+            return isNativeFullscreen();
+          }}
+
+          async function exitRealFullscreen() {{
+            try {{
+              if (document.fullscreenElement && typeof document.exitFullscreen === "function") {{
+                await document.exitFullscreen();
+              }} else if (document.webkitFullscreenElement && typeof document.webkitExitFullscreen === "function") {{
+                await document.webkitExitFullscreen();
+              }} else if (window.parent && window.parent.document) {{
+                const pDoc = window.parent.document;
+                if (pDoc.fullscreenElement && typeof pDoc.exitFullscreen === "function") {{
+                  await pDoc.exitFullscreen();
+                }} else if (pDoc.webkitFullscreenElement && typeof pDoc.webkitExitFullscreen === "function") {{
+                  await pDoc.webkitExitFullscreen();
+                }}
+              }}
+            }} catch (_) {{}}
+          }}
+
           function syncParentIframeFs(active) {{
             try {{
               const frame = window.frameElement;
@@ -3223,32 +3287,37 @@ def render_caja_3d(
 
           btnFullscreen.addEventListener("click", async () => {{
             if (isAnyFullscreen()) {{
-              if (pseudoFs) {{
-                pseudoFs = false;
-              }}
+              pseudoFs = false;
               if (isNativeFullscreen()) {{
-                try {{
-                  if (document.fullscreenElement) {{
-                    await document.exitFullscreen();
-                  }} else if (window.parent && window.parent.document && window.parent.document.fullscreenElement) {{
-                    await window.parent.document.exitFullscreen();
-                  }}
-                }} catch (_) {{}}
+                await exitRealFullscreen();
               }}
               updateFsState();
               setTimeout(resizeRenderer, 60);
               return;
             }}
 
-            pseudoFs = true;
+            const enteredReal = await requestRealFullscreen();
+            pseudoFs = !enteredReal;
             updateFsState();
-            setTimeout(resizeRenderer, 60);
+            setTimeout(resizeRenderer, 80);
           }});
 
-          document.addEventListener("fullscreenchange", () => {{
+          function onAnyFullscreenChange() {{
+            if (isNativeFullscreen()) {{
+              pseudoFs = false;
+            }}
             updateFsState();
             setTimeout(resizeRenderer, 60);
-          }});
+          }}
+
+          document.addEventListener("fullscreenchange", onAnyFullscreenChange);
+          document.addEventListener("webkitfullscreenchange", onAnyFullscreenChange);
+          try {{
+            if (window.parent && window.parent.document) {{
+              window.parent.document.addEventListener("fullscreenchange", onAnyFullscreenChange);
+              window.parent.document.addEventListener("webkitfullscreenchange", onAnyFullscreenChange);
+            }}
+          }} catch (_) {{}}
 
           renderer.domElement.addEventListener("wheel", (e) => {{
             e.preventDefault();
@@ -3657,12 +3726,14 @@ def mostrar_detalles(idx):
     brillo_csv = _leer_float_col("Brillo_3D", 1.15)
     giro_ini_csv = str(disco.get("Giro_Ini_3D", "1") or "1").strip().lower() not in ("0", "false", "no")
 
+    prev_csv_frente = st.session_state.get(f"_last_csv_frente_{idx}")
     if key_3d_frente not in st.session_state:
         st.session_state[key_3d_frente] = frente_csv or portada_guardada
-    elif frente_csv and st.session_state.get(f"_last_csv_frente_{idx}") != frente_csv:
-        st.session_state[key_3d_frente] = frente_csv
+    elif prev_csv_frente is not None and prev_csv_frente != frente_csv:
+        st.session_state[key_3d_frente] = frente_csv or portada_guardada
     st.session_state[f"_last_csv_frente_{idx}"] = frente_csv
 
+    prev_csv_atras = st.session_state.get(f"_last_csv_atras_{idx}")
     if key_3d_atras not in st.session_state:
         if atras_csv == "__NONE__":
             atras_ini = ""
@@ -3676,8 +3747,8 @@ def mostrar_detalles(idx):
                 if len(fotos_primera) >= 2:
                     atras_ini = fotos_primera[1]["url"]
         st.session_state[key_3d_atras] = atras_ini
-    elif atras_csv and st.session_state.get(f"_last_csv_atras_{idx}") != atras_csv:
-        st.session_state[key_3d_atras] = "" if atras_csv == "__NONE__" else atras_csv
+    elif prev_csv_atras is not None and prev_csv_atras != atras_csv:
+        st.session_state[key_3d_atras] = "" if (not atras_csv or atras_csv == "__NONE__") else atras_csv
     st.session_state[f"_last_csv_atras_{idx}"] = atras_csv
     if key_3d_lomo_on not in st.session_state:
         st.session_state[key_3d_lomo_on] = lomo_on_csv
