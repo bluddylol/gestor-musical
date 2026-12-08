@@ -642,20 +642,44 @@ def render_panel_google_sheets(
                 st.error(str(e))
 
 
+@st.cache_resource(show_spinner=False)
+def _estado_arranque_sheets():
+    """{archivo: True} de lo que ya se cargó desde Sheets en este proceso (se hace una sola vez por arranque)."""
+    return {}
+
+
 def _cargar_con_respaldo_sheets(archivo, columnas, idx_tab):
+    """Google Sheets es la fuente de verdad: en Streamlit Cloud el CSV local es efímero (o viene del repositorio y
+    puede estar desactualizado). La primera vez que arranca el proceso se descarga la pestaña y sustituye al CSV
+    local. Antes solo se leía Sheets si el CSV no existía, así que un CSV viejo ganaba siempre y pisaba la hoja."""
     df = cargar_datos(archivo, columnas)
-    if df.empty and not os.path.exists(archivo):
-        try:
-            cfg = _obtener_config_sheets()
-            if cfg[0]:
-                df_rem = leer_pestana_sheets(cfg[idx_tab], columnas)
-                if not df_rem.empty:
-                    guardar_csv(df_rem, archivo, sincronizar_sheets=False)
-                    _marcar_sync(cfg[idx_tab])
-                    return df_rem
-        except Exception:
-            pass
-    return df
+    try:
+        cfg = _obtener_config_sheets()
+    except Exception:
+        return df
+    if not cfg[0]:
+        return df
+    estado = _estado_arranque_sheets()
+    if estado.get(archivo):
+        return df
+    estado[archivo] = True  # se marca antes de consultar: si falla, no se reintenta en cada rerun
+    try:
+        df_rem = leer_pestana_sheets(cfg[idx_tab], columnas)
+    except Exception as e:
+        st.session_state["aviso_error"] = f"No se pudo leer Google Sheets al arrancar; se usa el CSV local: {e}"
+        return df
+    if df_rem.empty:
+        return df
+    filas_locales = len(df)
+    if filas_locales and filas_locales != len(df_rem):
+        st.session_state["aviso"] = (
+            f"Se cargó Google Sheets ({len(df_rem)} filas); el CSV local tenía {filas_locales}. "
+            f"La copia del CSV anterior quedó en `{CARPETA_BACKUPS}/`."
+        )
+    _respaldar_archivo(archivo)
+    guardar_csv(df_rem, archivo, sincronizar_sheets=False)
+    _marcar_sync(cfg[idx_tab])
+    return cargar_datos(archivo, columnas)
 
 
 df_col = _cargar_con_respaldo_sheets(ARCHIVO_COLECCION, COLS_COLECCION, 1)
@@ -3038,14 +3062,16 @@ def render_caja_3d(
                     boxIn.style.height = "1px";
                     boxIn.style.opacity = "0";
                   }}
+                  // Streamlit solo envía el valor de un text_input al servidor al perder el foco o con Enter.
+                  // Antes solo se lanzaba "input" y se hacía clic al botón, así que Python recibía el campo vacío.
+                  targetInput.focus();
                   const nativeSetter = Object.getOwnPropertyDescriptor(pWin.HTMLInputElement.prototype, "value").set;
                   nativeSetter.call(targetInput, serializedPayload);
                   targetInput.dispatchEvent(new Event("input", {{ bubbles: true }}));
                   setTimeout(() => {{
-                    if (pDoc.body.contains(targetBtn)) {{
-                      targetBtn.click();
-                    }}
-                  }}, 60);
+                    targetInput.dispatchEvent(new KeyboardEvent("keydown", {{ key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }}));
+                    targetInput.blur();
+                  }}, 80);
                   return true;
                 }}
               }}
@@ -3084,6 +3110,10 @@ def render_caja_3d(
 
             // 1. Vía nativa sin cerrar pantalla completa ni recargar toda la página
             if (enviarGuardadoAStreamlit(serializedPayload, estabaEnFs)) {{
+              setTimeout(() => {{
+                isSavingFs = false;
+                btnSaveFs.disabled = false;
+              }}, 8000);
               return;
             }}
 
@@ -3839,7 +3869,10 @@ def mostrar_detalles(idx):
             f"save_3d_bridge_{idx}",
             key=key_bridge_in,
             label_visibility="collapsed",
+            on_change=_procesar_puente_3d,
+            kwargs={"desde_callback": True},
         )
+        # Botón de respaldo (el visor ya no lo necesita: el guardado se procesa en on_change del campo de arriba)
         if st.button(f"apply_save_3d_{idx}", key=key_bridge_btn):
             if _procesar_puente_3d(desde_callback=False):
                 _refrescar_dialogo(idx)
@@ -3892,6 +3925,8 @@ def mostrar_detalles(idx):
     mantener_drawer_ahora = bool(st.session_state.pop("mantener_drawer_idx", True))
 
     with tab_ficha:
+        if st.session_state.get("aviso_error"):
+            st.error(st.session_state.pop("aviso_error"))
         if st.session_state.get(key_3d_guardado):
             st.success(st.session_state.pop(key_3d_guardado))
 
