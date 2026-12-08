@@ -696,8 +696,11 @@ def _aplicar_guardado_3d_desde_url():
             if frente_u:
                 df_col.loc[idx_p, "Portada_3D_Frente"] = frente_u
                 st.session_state[f"3d_frente_url_{idx_p}"] = frente_u
-            df_col.loc[idx_p, "Portada_3D_Atras"] = atras_u if atras_u else "__NONE__"
+                st.session_state[f"_last_csv_frente_{idx_p}"] = frente_u
+            atras_norm = atras_u if atras_u else "__NONE__"
+            df_col.loc[idx_p, "Portada_3D_Atras"] = atras_norm
             st.session_state[f"3d_atras_url_{idx_p}"] = atras_u
+            st.session_state[f"_last_csv_atras_{idx_p}"] = atras_norm
             df_col.loc[idx_p, "Lomo_3D_Activo"] = "1" if lomo_on else "0"
             st.session_state[f"3d_lomo_on_{idx_p}"] = lomo_on
             df_col.loc[idx_p, "Lomo_3D_Pct"] = str(lomo_pct)
@@ -1833,10 +1836,21 @@ def obtener_imagenes_release_discogs(release_id):
     return salida
 
 
-def construir_ediciones_galeria_3d(disco, portada_guardada, solo_guardada=False):
+def construir_ediciones_galeria_3d(
+    disco,
+    portada_guardada,
+    solo_guardada=False,
+    frente_actual="",
+    reverso_actual="",
+):
     """Construye las ediciones disponibles (con sus imágenes convertidas a data_uri) para el selector en pantalla completa 3D."""
     ediciones = []
     d_id_guardado = str(disco.get("Discogs_ID", "") or "").strip()
+    frente_act = str(frente_actual or "").strip()
+    reverso_act = str(reverso_actual or "").strip()
+    if reverso_act == "__NONE__":
+        reverso_act = ""
+
     if solo_guardada:
         # Rápido: solo tu edición guardada (1 consulta). No se buscan las demás versiones en Discogs.
         versiones = [{"id": d_id_guardado, "etiqueta": "⭐ Tu edición guardada"}] if d_id_guardado else []
@@ -1851,33 +1865,42 @@ def construir_ediciones_galeria_3d(disco, portada_guardada, solo_guardada=False)
                 list(pool.map(lambda v: obtener_imagenes_release_discogs(v["id"]), versiones))
 
     # Todas las imágenes se descargan en paralelo antes de armar la galería
-    urls_previas = [portada_guardada] if portada_guardada else []
+    urls_previas = [u for u in (frente_act, reverso_act, portada_guardada) if u]
     for ver in versiones:
         urls_previas += [im.get("url", "") for im in obtener_imagenes_release_discogs(ver["id"])]
     precargar_imagenes(urls_previas)
 
-    if not versiones and portada_guardada:
-        ediciones.append({
-            "id": "guardada",
-            "etiqueta": "📌 Portada guardada",
-            "imagenes": [{
-                "etiqueta": "📌 Portada guardada",
-                "url": portada_guardada,
-                "data_uri": descargar_imagen_data_uri(portada_guardada),
-            }],
-        })
+    def _agregar_imagenes_activas(imgs_lista, vistas_set):
+        for etq_act, u_act in (
+            ("🖼️ Frente actual", frente_act),
+            ("🔙 Reverso actual", reverso_act),
+            ("📌 Portada guardada", portada_guardada),
+        ):
+            if u_act and u_act not in vistas_set:
+                vistas_set.add(u_act)
+                imgs_lista.append({
+                    "etiqueta": etq_act,
+                    "url": u_act,
+                    "data_uri": descargar_imagen_data_uri(u_act),
+                })
+
+    if not versiones:
+        imgs_base = []
+        vistas_base = set()
+        _agregar_imagenes_activas(imgs_base, vistas_base)
+        if imgs_base:
+            ediciones.append({
+                "id": "guardada",
+                "etiqueta": "📌 Imágenes guardadas",
+                "imagenes": imgs_base,
+            })
         return ediciones
 
     for idx_v, ver in enumerate(versiones):
         imgs_ed = []
         urls_vistas = set()
-        if idx_v == 0 and portada_guardada:
-            urls_vistas.add(portada_guardada)
-            imgs_ed.append({
-                "etiqueta": "📌 Portada guardada",
-                "url": portada_guardada,
-                "data_uri": descargar_imagen_data_uri(portada_guardada),
-            })
+        if idx_v == 0:
+            _agregar_imagenes_activas(imgs_ed, urls_vistas)
         for im in obtener_imagenes_release_discogs(ver["id"]):
             u_raw = str(im.get("url", "") or "").strip()
             if u_raw and u_raw not in urls_vistas:
@@ -2968,12 +2991,33 @@ def render_caja_3d(
             pseudoFs = false;
             container.classList.remove("pseudo-fs", "is-fs", "drawer-open");
 
-            try {{
-              const targetWin = window.parent || window;
-              const u = new URL(targetWin.location.href);
-              u.searchParams.set("save_3d", JSON.stringify(payload));
-              targetWin.location.href = u.toString();
-            }} catch (_) {{
+            let navigated = false;
+            const serializedPayload = JSON.stringify(payload);
+            const candidates = [window.top, window.parent, window];
+            for (const wCand of candidates) {{
+              if (!wCand) continue;
+              try {{
+                const hrefCand = wCand.location && wCand.location.href;
+                if (!hrefCand || hrefCand === "about:blank" || hrefCand.startsWith("about:")) continue;
+                const u = new URL(hrefCand);
+                u.searchParams.set("save_3d", serializedPayload);
+                wCand.location.assign(u.toString());
+                navigated = true;
+                break;
+              }} catch (_) {{}}
+            }}
+            if (!navigated) {{
+              try {{
+                const refUrl = document.referrer;
+                if (refUrl) {{
+                  const u = new URL(refUrl);
+                  u.searchParams.set("save_3d", serializedPayload);
+                  window.top.location.href = u.toString();
+                  navigated = true;
+                }}
+              }} catch (_) {{}}
+            }}
+            if (!navigated) {{
               fsStatusMsg.textContent = "No se pudo sincronizar con la pestaña principal.";
             }}
           }});
@@ -3337,6 +3381,10 @@ def mostrar_detalles(idx):
 
     if key_3d_frente not in st.session_state:
         st.session_state[key_3d_frente] = frente_csv or portada_guardada
+    elif frente_csv and st.session_state.get(f"_last_csv_frente_{idx}") != frente_csv:
+        st.session_state[key_3d_frente] = frente_csv
+    st.session_state[f"_last_csv_frente_{idx}"] = frente_csv
+
     if key_3d_atras not in st.session_state:
         if atras_csv == "__NONE__":
             atras_ini = ""
@@ -3350,6 +3398,9 @@ def mostrar_detalles(idx):
                 if len(fotos_primera) >= 2:
                     atras_ini = fotos_primera[1]["url"]
         st.session_state[key_3d_atras] = atras_ini
+    elif atras_csv and st.session_state.get(f"_last_csv_atras_{idx}") != atras_csv:
+        st.session_state[key_3d_atras] = "" if atras_csv == "__NONE__" else atras_csv
+    st.session_state[f"_last_csv_atras_{idx}"] = atras_csv
     if key_3d_lomo_on not in st.session_state:
         st.session_state[key_3d_lomo_on] = lomo_on_csv
     if key_3d_lomo_pct not in st.session_state:
@@ -3368,9 +3419,13 @@ def mostrar_detalles(idx):
         st.session_state[key_3d_giro_ini] = giro_ini_csv
 
     def _guardar_estado_3d():
-        df_col.loc[idx, "Portada_3D_Frente"] = st.session_state.get(key_3d_frente, "")
+        val_frente = st.session_state.get(key_3d_frente, "")
+        df_col.loc[idx, "Portada_3D_Frente"] = val_frente
+        st.session_state[f"_last_csv_frente_{idx}"] = val_frente
         val_atras = st.session_state.get(key_3d_atras, "")
-        df_col.loc[idx, "Portada_3D_Atras"] = val_atras if val_atras else "__NONE__"
+        val_atras_norm = val_atras if val_atras else "__NONE__"
+        df_col.loc[idx, "Portada_3D_Atras"] = val_atras_norm
+        st.session_state[f"_last_csv_atras_{idx}"] = val_atras_norm
         df_col.loc[idx, "Lomo_3D_Activo"] = "1" if st.session_state.get(key_3d_lomo_on, True) else "0"
         df_col.loc[idx, "Lomo_3D_Pct"] = str(st.session_state.get(key_3d_lomo_pct, 4.3))
         df_col.loc[idx, "Vel_3D"] = str(st.session_state.get(key_3d_vel, 1.0))
@@ -3391,7 +3446,13 @@ def mostrar_detalles(idx):
             help="Más lento: consulta Discogs y descarga las imágenes de cada edición. "
                  "Apagado, solo se carga tu edición guardada y la ficha abre mucho más rápido.",
         )
-        ediciones_fs = construir_ediciones_galeria_3d(disco, portada_guardada, solo_guardada=not cargar_todas)
+        ediciones_fs = construir_ediciones_galeria_3d(
+            disco,
+            portada_guardada,
+            solo_guardada=not cargar_todas,
+            frente_actual=st.session_state.get(key_3d_frente, ""),
+            reverso_actual=st.session_state.get(key_3d_atras, ""),
+        )
         galeria_fs = []
         if ediciones_fs:
             for im_fs in ediciones_fs[0].get("imagenes", []):
