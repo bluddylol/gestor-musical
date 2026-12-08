@@ -43,8 +43,9 @@ ARCHIVO_WISHLIST = "mi_wishlist.csv"
 COLS_COLECCION = ["Artista", "Álbum", "Formato", "Año", "País/Edición", "Portada", "Valor_Est_USD",
                   "Discogs_ID", "Sello", "N_Catalogo", "Codigo_Barras", "Estado_Disco", "Estado_Portada",
                   "Precio_Pagado_USD", "Lugar_Compra", "Fecha_Compra", "Notas", "Mi_Matriz",
-                  "Portada_3D_Frente", "Portada_3D_Atras", "Lomo_3D_Activo", "Lomo_3D_Pct",
-                  "Vel_3D", "Ang_Y_3D", "Ang_X_3D", "Zoom_3D", "Brillo_3D", "Giro_Ini_3D"]
+                  "Portada_3D_Frente", "Portada_3D_Atras", "Portada_3D_Interior", "Lomo_3D_Activo",
+                  "Lomo_3D_Pct", "Borde_3D_Opacidad", "Vel_3D", "Ang_Y_3D", "Ang_X_3D", "Zoom_3D",
+                  "Brillo_3D", "Giro_Ini_3D"]
 COLS_WISHLIST = ["Artista", "Álbum", "Formato_Deseado", "Año_Lanzamiento", "Portada", "Notas", "Discogs_ID"]
 COLS_NUMERICAS = ["Valor_Est_USD", "Precio_Pagado_USD"]
 COLS_ESTADO = ["Estado_Disco", "Estado_Portada"]
@@ -234,6 +235,10 @@ def cargar_datos(archivo, columnas):
         df["Lomo_3D_Pct"] = df["Lomo_3D_Pct"].apply(
             lambda v: str(v).strip() if str(v).strip() else "4.3"
         )
+    if "Borde_3D_Opacidad" in df.columns:
+        df["Borde_3D_Opacidad"] = df["Borde_3D_Opacidad"].apply(
+            lambda v: str(v).strip() if str(v).strip() else "0.28"
+        )
     defaults_3d = {
         "Vel_3D": "1.0",
         "Ang_Y_3D": "-20.0",
@@ -401,6 +406,10 @@ def _normalizar_df_sheets(df, columnas):
     if "Lomo_3D_Pct" in out.columns:
         out["Lomo_3D_Pct"] = out["Lomo_3D_Pct"].apply(
             lambda v: str(v).strip() if str(v).strip() and str(v).strip().lower() != "nan" else "4.3"
+        )
+    if "Borde_3D_Opacidad" in out.columns:
+        out["Borde_3D_Opacidad"] = out["Borde_3D_Opacidad"].apply(
+            lambda v: str(v).strip() if str(v).strip() and str(v).strip().lower() != "nan" else "0.28"
         )
     defaults_3d = {
         "Vel_3D": "1.0",
@@ -711,6 +720,8 @@ def _aplicar_payload_3d(payload, diferir=False):
         return False, "Este disco ya no está disponible en la colección."
     frente_u = str(payload.get("frente_url", "") or "").strip()
     atras_u = str(payload.get("atras_url", "") or "").strip()
+    interior_u = str(payload.get("interior_url", "") or "").strip()
+    borde_op = max(0.05, min(1.0, float(payload.get("borde_opacidad", 0.28))))
     lomo_on = bool(payload.get("lomo_on", True))
     lomo_pct = float(payload.get("lomo_pct", 4.3))
     vel = float(payload.get("vel", 1.0))
@@ -726,6 +737,10 @@ def _aplicar_payload_3d(payload, diferir=False):
         valores[f"3d_frente_url_{idx_p}"] = frente_u
     df_col.loc[idx_p, "Portada_3D_Atras"] = atras_u if atras_u else "__NONE__"
     valores[f"3d_atras_url_{idx_p}"] = atras_u
+    df_col.loc[idx_p, "Portada_3D_Interior"] = interior_u if interior_u else "__NONE__"
+    valores[f"3d_interior_url_{idx_p}"] = interior_u
+    df_col.loc[idx_p, "Borde_3D_Opacidad"] = str(round(borde_op, 2))
+    valores[f"3d_borde_op_{idx_p}"] = round(borde_op, 2)
     df_col.loc[idx_p, "Lomo_3D_Activo"] = "1" if lomo_on else "0"
     valores[f"3d_lomo_on_{idx_p}"] = lomo_on
     df_col.loc[idx_p, "Lomo_3D_Pct"] = str(lomo_pct)
@@ -971,7 +986,8 @@ def generar_excel_coleccion(df_col, df_wish):
     )
 
     cols_3d_ocultas = {
-        "Portada", "Portada_3D_Frente", "Portada_3D_Atras", "Lomo_3D_Activo", "Lomo_3D_Pct",
+        "Portada", "Portada_3D_Frente", "Portada_3D_Atras", "Portada_3D_Interior",
+        "Lomo_3D_Activo", "Lomo_3D_Pct", "Borde_3D_Opacidad",
         "Vel_3D", "Ang_Y_3D", "Ang_X_3D", "Zoom_3D", "Brillo_3D", "Giro_Ini_3D"
     }
     cols_export = [c for c in df_col.columns if c not in cols_3d_ocultas]
@@ -1592,6 +1608,8 @@ def render_caja_3d(
     formato="",
     portada_url="",
     reverso_url="",
+    interior_url="",
+    borde_opacidad=0.28,
     spine_frac=0.043,
     usar_lomos_reverso=True,
     vel_giro=1.0,
@@ -1604,6 +1622,7 @@ def render_caja_3d(
     disco_idx=None,
     portada_orig_url="",
     reverso_orig_url="",
+    interior_orig_url="",
     galeria_imagenes=None,
     ediciones_galeria=None,
     has_more_editions=False,
@@ -1611,8 +1630,8 @@ def render_caja_3d(
     encuadre_jewel_12cm=True,
 ):
     """Muestra un modelo 3D interactivo de la caja (jewel case / digipack / sleeve) giratoria con Three.js.
-    En jewel cases de 14,2 cm, el booklet/imagen útil mide ~12,0 cm con ~1,7 cm a la izquierda (bisagra/lomo)
-    y ~0,5 cm a la derecha."""
+    Soporta bordes translúcidos configurables en jewel cases e imagen interior (booklet/bandeja/disco)
+    visible al girar o a través de los bordes translúcidos."""
     import streamlit.components.v1 as components
 
     titulo_safe = json.dumps(str(titulo_album or "Álbum"))
@@ -1630,8 +1649,10 @@ def render_caja_3d(
 
     portada_safe = _referencia(portada_orig_url, portada_url)
     reverso_safe = _referencia(reverso_orig_url, reverso_url)
+    interior_safe = _referencia(interior_orig_url, interior_url)
     portada_orig_safe = json.dumps(str(portada_orig_url or ""))
     reverso_orig_safe = json.dumps(str(reverso_orig_url or ""))
+    interior_orig_safe = json.dumps(str(interior_orig_url or ""))
     disco_idx_val = -1 if disco_idx is None else int(disco_idx)
 
     galeria_limpia = []
@@ -1659,6 +1680,7 @@ def render_caja_3d(
     ediciones_safe = json.dumps(ediciones_limpias)
     img_store_safe = json.dumps(img_store)
 
+    borde_op_val = max(0.05, min(1.0, float(borde_opacidad)))
     spine_frac_val = float(spine_frac)
     escala_lomo_val = float(ESCALA_GROSOR_LOMO)
     usar_lomos_js = "true" if usar_lomos_reverso else "false"
@@ -1890,8 +1912,8 @@ def render_caja_3d(
         }}
         .gal-btns {{
           display: grid;
-          grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-          gap: 4px;
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+          gap: 3px;
           width: 100%;
         }}
         .mini-btn {{
@@ -1900,7 +1922,7 @@ def render_caja_3d(
           color: #e2e8f0;
           border-radius: 5px;
           padding: 4px 2px;
-          font-size: 9.5px;
+          font-size: 9px;
           line-height: 1.15;
           white-space: nowrap;
           overflow: hidden;
@@ -1972,7 +1994,7 @@ def render_caja_3d(
 
           <div class="drawer-body">
             <div class="sec-box" id="secGaleria" style="display:none;">
-              <div class="sec-title">🖼️ Portada y cara trasera</div>
+              <div class="sec-title">🖼️ Portada, trasera e interior</div>
               <div class="ctrl-row" id="wrapSelEdicion" style="display:none;">
                 <div class="ctrl-label"><span>💿 Edición del álbum (Discogs)</span></div>
                 <select id="selEdicionFs" class="ed-select"></select>
@@ -1980,14 +2002,22 @@ def render_caja_3d(
               </div>
               <div class="gal-grid" id="galGrid"></div>
               <button class="btn-secondary" id="btnClearBack" type="button">🚫 Quitar imagen trasera</button>
+              <button class="btn-secondary" id="btnClearInterior" type="button">🚫 Quitar imagen interior</button>
             </div>
 
             <div class="sec-box">
-              <div class="sec-title">📐 Encuadre jewel case y lomos</div>
+              <div class="sec-title">📐 Bordes translúcidos, interior y lomos</div>
               <label class="chk-row">
                 <input type="checkbox" id="chkJewel12Cm" />
                 <span>Jewel case 14,2 cm: imagen 12,0 cm (1,7 cm izq. / 0,5 cm der.)</span>
               </label>
+              <div class="ctrl-row">
+                <div class="ctrl-label">
+                  <span>Opacidad bordes translúcidos</span>
+                  <span id="valBordeOp">28%</span>
+                </div>
+                <input type="range" id="rngBordeOp" min="0.08" max="0.95" step="0.02" />
+              </div>
               <label class="chk-row">
                 <input type="checkbox" id="chkLomoOn" />
                 <span>Extraer lomos de la trasera</span>
@@ -2056,7 +2086,10 @@ def render_caja_3d(
           const btnLoadAllEdFs = document.getElementById("btnLoadAllEdFs");
           const galGrid = document.getElementById("galGrid");
           const btnClearBack = document.getElementById("btnClearBack");
+          const btnClearInterior = document.getElementById("btnClearInterior");
           const chkJewel12Cm = document.getElementById("chkJewel12Cm");
+          const rngBordeOp = document.getElementById("rngBordeOp");
+          const valBordeOp = document.getElementById("valBordeOp");
           const chkLomoOn = document.getElementById("chkLomoOn");
           const rngLomoPct = document.getElementById("rngLomoPct");
           const valLomoPct = document.getElementById("valLomoPct");
@@ -2082,6 +2115,7 @@ def render_caja_3d(
           const fmtText = {formato_safe}.toLowerCase();
           const coverUrl = {portada_safe};
           const backUrl = {reverso_safe};
+          const interiorUrl = {interior_safe};
           const discoIdx = {disco_idx_val};
           const galleryItems = {galeria_safe};
           const galleryEditions = {ediciones_safe};
@@ -2091,9 +2125,12 @@ def render_caja_3d(
 
           let currentFrontRawUrl = {portada_orig_safe};
           let currentBackRawUrl = {reverso_orig_safe};
+          let currentInteriorRawUrl = {interior_orig_safe};
           let currentFrontSourceImg = null;
           let currentBackTex = null;
+          let currentInteriorTex = null;
 
+          let borderOpacityCfg = {borde_op_val};
           let spineFracCfg = {spine_frac_val};
           let useSpineFromBack = {usar_lomos_js};
           let spinSpeedMult = {vel_giro_val};
@@ -2152,10 +2189,6 @@ def render_caja_3d(
           const h = baseWidth * (hMm / wMm);
           const d = baseWidth * (dMm / wMm);
 
-          // Proporciones del jewel case (14,2 cm total):
-          // Izquierda (bisagra/lomo): ~1,7 cm -> 1.7 / 14.2 = 0.119718
-          // Imagen útil: 12,0 cm -> 12.0 / 14.2 = 0.845070
-          // Derecha: ~0,5 cm -> 0.5 / 14.2 = 0.035211
           const LEFT_FRAC = 1.7 / 14.2;
           const UTIL_FRAC = 12.0 / 14.2;
 
@@ -2211,35 +2244,89 @@ def render_caja_3d(
           defaultBackTex.colorSpace = THREE.SRGBColorSpace;
           const defaultSpineTex = makeSpineCanvas(albumTitle, artistName);
 
-          const edgeMat = new THREE.MeshStandardMaterial({{
-            color: isCardboard ? 0xd6c9b0 : 0xe2e8f0,
-            metalness: isCardboard ? 0.0 : 0.45,
-            roughness: isCardboard ? 0.92 : 0.25,
+          // Bordes translúcidos del jewel case configurables mediante opacidad
+          const edgeMat = new THREE.MeshPhysicalMaterial({{
+            color: isJewelCase ? 0xdbeafe : (isCardboard ? 0xd6c9b0 : 0xe2e8f0),
+            metalness: isCardboard ? 0.0 : 0.12,
+            roughness: isCardboard ? 0.92 : 0.14,
+            transparent: isJewelCase,
+            opacity: isJewelCase ? borderOpacityCfg : 1.0,
+            depthWrite: !isJewelCase,
           }});
           const frontMat = new THREE.MeshStandardMaterial({{ map: defaultFrontTex, roughness: isCardboard ? 0.85 : 0.35, metalness: isCardboard ? 0.0 : 0.1 }});
           const backMat = new THREE.MeshStandardMaterial({{ map: defaultBackTex, roughness: isCardboard ? 0.88 : 0.48, metalness: isCardboard ? 0.0 : 0.1 }});
-          const spineRightMat = new THREE.MeshStandardMaterial({{ map: defaultSpineTex, roughness: isCardboard ? 0.88 : 0.38, metalness: isCardboard ? 0.0 : 0.15 }});
-          const spineLeftMat = new THREE.MeshStandardMaterial({{ map: defaultSpineTex, roughness: isCardboard ? 0.88 : 0.38, metalness: isCardboard ? 0.0 : 0.15 }});
+          const spineRightMat = new THREE.MeshStandardMaterial({{
+            map: defaultSpineTex,
+            roughness: isCardboard ? 0.88 : 0.34,
+            metalness: isCardboard ? 0.0 : 0.12,
+            transparent: isJewelCase,
+            opacity: isJewelCase ? Math.max(0.25, borderOpacityCfg) : 1.0,
+          }});
+          const spineLeftMat = new THREE.MeshStandardMaterial({{
+            map: defaultSpineTex,
+            roughness: isCardboard ? 0.88 : 0.34,
+            metalness: isCardboard ? 0.0 : 0.12,
+            transparent: isJewelCase,
+            opacity: isJewelCase ? Math.max(0.25, borderOpacityCfg) : 1.0,
+          }});
 
           const boxGeom = new THREE.BoxGeometry(w, h, d);
           const materials = [spineRightMat, spineLeftMat, edgeMat, edgeMat, frontMat, backMat];
           const boxMesh = new THREE.Mesh(boxGeom, materials);
+          boxMesh.renderOrder = 2;
           caseGroup.add(boxMesh);
 
+          // Capa interior (booklet / bandeja / disco) visible al girar o a través de los bordes translúcidos
+          const interiorMat = new THREE.MeshStandardMaterial({{
+            color: 0x334155,
+            roughness: 0.45,
+            metalness: 0.05,
+            side: THREE.DoubleSide,
+          }});
+          const interiorGeom = new THREE.BoxGeometry(w * 0.94, h * 0.94, Math.max(0.015, d * 0.22));
+          const interiorMesh = new THREE.Mesh(interiorGeom, interiorMat);
+          interiorMesh.renderOrder = 1;
+          interiorMesh.visible = false;
+          caseGroup.add(interiorMesh);
+
+          let shellMesh = null;
           if (!isCardboard) {{
             const shellGeom = new THREE.BoxGeometry(w + 0.03, h + 0.03, d + 0.02);
             const shellMat = new THREE.MeshPhysicalMaterial({{
-              color: 0xffffff,
+              color: 0xe0f2fe,
               transparent: true,
-              opacity: 0.08,
+              opacity: Math.min(0.45, borderOpacityCfg * 0.45),
               roughness: 0.08,
               metalness: 0.05,
               clearcoat: 1.0,
               clearcoatRoughness: 0.06,
+              depthWrite: false,
             }});
-            const shellMesh = new THREE.Mesh(shellGeom, shellMat);
+            shellMesh = new THREE.Mesh(shellGeom, shellMat);
+            shellMesh.renderOrder = 3;
             caseGroup.add(shellMesh);
           }}
+
+          function applyBorderOpacity(op) {{
+            borderOpacityCfg = Math.max(0.05, Math.min(1.0, op));
+            if (isJewelCase) {{
+              edgeMat.transparent = true;
+              edgeMat.opacity = borderOpacityCfg;
+              edgeMat.depthWrite = false;
+              edgeMat.needsUpdate = true;
+              spineRightMat.transparent = true;
+              spineRightMat.opacity = Math.max(0.25, borderOpacityCfg);
+              spineRightMat.needsUpdate = true;
+              spineLeftMat.transparent = true;
+              spineLeftMat.opacity = Math.max(0.25, borderOpacityCfg);
+              spineLeftMat.needsUpdate = true;
+              if (shellMesh && shellMesh.material) {{
+                shellMesh.material.opacity = Math.min(0.45, borderOpacityCfg * 0.45);
+                shellMesh.material.needsUpdate = true;
+              }}
+            }}
+          }}
+          applyBorderOpacity(borderOpacityCfg);
 
           const maxAniso = renderer.capabilities.getMaxAnisotropy();
           const texLoader = new THREE.TextureLoader();
@@ -2261,8 +2348,6 @@ def render_caja_3d(
               return;
             }}
 
-            // Lienzo proporcional a 142 x 125 mm con área útil de 120 mm (12,0 cm),
-            // franja izquierda de ~17 mm (1,7 cm) y margen derecho de ~5 mm (0,5 cm)
             const outH = 1250;
             const outW = 1420;
             const c = document.createElement("canvas");
@@ -2274,7 +2359,6 @@ def render_caja_3d(
             const wUtil = Math.round(outW * UTIL_FRAC);
             const xRight = xLeft + wUtil;
 
-            // Franja izquierda (bisagra / lomo de jewel case: ~1,7 cm)
             const hingeGrad = ctx.createLinearGradient(0, 0, xLeft, 0);
             hingeGrad.addColorStop(0.0, "#64748b");
             hingeGrad.addColorStop(0.28, "#cbd5e1");
@@ -2284,13 +2368,11 @@ def render_caja_3d(
             ctx.fillStyle = hingeGrad;
             ctx.fillRect(0, 0, xLeft, outH);
 
-            // Línea vertical sutil de bisagra y marca de lomo
             ctx.fillStyle = "rgba(15, 23, 42, 0.35)";
             ctx.fillRect(Math.round(xLeft * 0.62), 0, 3, outH);
             ctx.fillStyle = "rgba(255, 255, 255, 0.22)";
             ctx.fillRect(xLeft - 3, 0, 3, outH);
 
-            // Margen derecho (~0,5 cm): borde acrílico/plástico sutil
             const rightGrad = ctx.createLinearGradient(xRight, 0, outW, 0);
             rightGrad.addColorStop(0.0, "#cbd5e1");
             rightGrad.addColorStop(0.5, "#94a3b8");
@@ -2298,7 +2380,6 @@ def render_caja_3d(
             ctx.fillStyle = rightGrad;
             ctx.fillRect(xRight, 0, outW - xRight, outH);
 
-            // Imagen útil del booklet (12,0 cm de ancho sobre 12,5 cm de alto)
             ctx.drawImage(sourceImg, xLeft, 0, wUtil, outH);
 
             const tex = new THREE.CanvasTexture(c);
@@ -2409,8 +2490,34 @@ def render_caja_3d(
             );
           }}
 
+          function loadInteriorTexture(srcUrl) {{
+            if (!srcUrl) {{
+              currentInteriorTex = null;
+              interiorMesh.visible = false;
+              interiorMat.map = null;
+              interiorMat.needsUpdate = true;
+              return;
+            }}
+            texLoader.load(
+              srcUrl,
+              (tex) => {{
+                tex.anisotropy = maxAniso;
+                tex.colorSpace = THREE.SRGBColorSpace;
+                tex.needsUpdate = true;
+                currentInteriorTex = tex;
+                interiorMat.map = tex;
+                interiorMat.color.setHex(0xffffff);
+                interiorMat.needsUpdate = true;
+                interiorMesh.visible = true;
+              }},
+              undefined,
+              () => {{}}
+            );
+          }}
+
           loadFrontTexture(coverUrl);
           loadBackTexture(backUrl);
+          loadInteriorTexture(interiorUrl);
 
           caseGroup.rotation.y = initYaw;
           caseGroup.rotation.x = Math.max(-0.85, Math.min(0.85, initPitch));
@@ -2444,6 +2551,10 @@ def render_caja_3d(
           function syncDrawerControlsFromState() {{
             chkJewel12Cm.checked = jewel12CmEnabled;
             chkJewel12Cm.disabled = !isJewelCase;
+            rngBordeOp.value = borderOpacityCfg;
+            rngBordeOp.disabled = !isJewelCase;
+            valBordeOp.textContent = `${{Math.round(borderOpacityCfg * 100)}}%`;
+
             chkLomoOn.checked = useSpineFromBack;
             const pctVal = Math.round(spineFracCfg * 1000) / 10;
             rngLomoPct.value = pctVal;
@@ -2472,6 +2583,12 @@ def render_caja_3d(
           chkJewel12Cm.addEventListener("change", () => {{
             jewel12CmEnabled = chkJewel12Cm.checked;
             composeFrontTexture(currentFrontSourceImg);
+          }});
+
+          rngBordeOp.addEventListener("input", () => {{
+            const op = parseFloat(rngBordeOp.value);
+            valBordeOp.textContent = `${{Math.round(op * 100)}}%`;
+            applyBorderOpacity(op);
           }});
 
           function initEditionSelector() {{
@@ -2638,8 +2755,19 @@ def render_caja_3d(
                 renderGalleryCards();
               }});
 
+              const bI = document.createElement("button");
+              bI.type = "button";
+              bI.className = "mini-btn" + (currentInteriorRawUrl === item.url ? " active" : "");
+              bI.textContent = currentInteriorRawUrl === item.url ? "✓ Interior" : "Interior";
+              bI.addEventListener("click", () => {{
+                currentInteriorRawUrl = item.url;
+                loadInteriorTexture(imgOf(item));
+                renderGalleryCards();
+              }});
+
               btns.appendChild(bF);
               btns.appendChild(bB);
+              btns.appendChild(bI);
               card.appendChild(btns);
               galGrid.appendChild(card);
             }});
@@ -2652,6 +2780,12 @@ def render_caja_3d(
           btnClearBack.addEventListener("click", () => {{
             currentBackRawUrl = "";
             loadBackTexture("");
+            renderGalleryCards();
+          }});
+
+          btnClearInterior.addEventListener("click", () => {{
+            currentInteriorRawUrl = "";
+            loadInteriorTexture("");
             renderGalleryCards();
           }});
 
@@ -2697,6 +2831,8 @@ def render_caja_3d(
 
           btnResetFs.addEventListener("click", () => {{
             jewel12CmEnabled = true;
+            borderOpacityCfg = 0.28;
+            applyBorderOpacity(borderOpacityCfg);
             useSpineFromBack = true;
             spineFracCfg = 0.043;
             spinSpeedMult = 1.0;
@@ -2773,6 +2909,8 @@ def render_caja_3d(
               ts: Date.now(),
               frente_url: currentFrontRawUrl,
               atras_url: currentBackRawUrl,
+              interior_url: currentInteriorRawUrl,
+              borde_opacidad: Math.round(borderOpacityCfg * 100) / 100,
               lomo_on: useSpineFromBack,
               lomo_pct: Math.round(spineFracCfg * 1000) / 10,
               vel: Math.round(spinSpeedMult * 10) / 10,
@@ -3123,6 +3261,8 @@ def mostrar_detalles(idx):
 
     key_3d_frente = f"3d_frente_url_{idx}"
     key_3d_atras = f"3d_atras_url_{idx}"
+    key_3d_interior = f"3d_interior_url_{idx}"
+    key_3d_borde_op = f"3d_borde_op_{idx}"
     key_3d_lomo_on = f"3d_lomo_on_{idx}"
     key_3d_lomo_pct = f"3d_lomo_pct_{idx}"
     key_3d_vel = f"3d_vel_{idx}"
@@ -3142,6 +3282,8 @@ def mostrar_detalles(idx):
     portada_guardada = str(disco.get("Portada", "") or "").strip()
     frente_csv = str(disco.get("Portada_3D_Frente", "") or "").strip()
     atras_csv = str(disco.get("Portada_3D_Atras", "") or "").strip()
+    interior_csv = str(disco.get("Portada_3D_Interior", "") or "").strip()
+    borde_op_csv = max(0.08, min(0.95, _leer_float_col("Borde_3D_Opacidad", 0.28)))
     lomo_on_csv = str(disco.get("Lomo_3D_Activo", "1") or "1").strip().lower() not in ("0", "false", "no")
     lomo_pct_csv = _leer_float_col("Lomo_3D_Pct", 4.3)
     vel_csv = _leer_float_col("Vel_3D", 1.0)
@@ -3179,6 +3321,17 @@ def mostrar_detalles(idx):
                 if len(fotos_primera) >= 2:
                     atras_ini = fotos_primera[1]["url"]
         st.session_state[key_3d_atras] = atras_ini
+    if key_3d_interior not in st.session_state:
+        if interior_csv == "__NONE__":
+            st.session_state[key_3d_interior] = ""
+        elif interior_csv:
+            st.session_state[key_3d_interior] = interior_csv
+        else:
+            d_id_ini = str(disco.get("Discogs_ID", "") or "").strip()
+            fotos_primera = obtener_imagenes_release_discogs(d_id_ini) if d_id_ini else []
+            st.session_state[key_3d_interior] = fotos_primera[2]["url"] if len(fotos_primera) >= 3 else ""
+    if key_3d_borde_op not in st.session_state:
+        st.session_state[key_3d_borde_op] = borde_op_csv
     if key_3d_lomo_on not in st.session_state:
         st.session_state[key_3d_lomo_on] = lomo_on_csv
     if key_3d_lomo_pct not in st.session_state:
@@ -3200,6 +3353,9 @@ def mostrar_detalles(idx):
         df_col.loc[idx, "Portada_3D_Frente"] = st.session_state.get(key_3d_frente, "")
         val_atras = st.session_state.get(key_3d_atras, "")
         df_col.loc[idx, "Portada_3D_Atras"] = val_atras if val_atras else "__NONE__"
+        val_interior = st.session_state.get(key_3d_interior, "")
+        df_col.loc[idx, "Portada_3D_Interior"] = val_interior if val_interior else "__NONE__"
+        df_col.loc[idx, "Borde_3D_Opacidad"] = str(st.session_state.get(key_3d_borde_op, 0.28))
         df_col.loc[idx, "Lomo_3D_Activo"] = "1" if st.session_state.get(key_3d_lomo_on, True) else "0"
         df_col.loc[idx, "Lomo_3D_Pct"] = str(st.session_state.get(key_3d_lomo_pct, 4.3))
         df_col.loc[idx, "Vel_3D"] = str(st.session_state.get(key_3d_vel, 1.0))
@@ -3239,6 +3395,8 @@ def mostrar_detalles(idx):
                 formato=disco.get("Formato", ""),
                 portada_url=descargar_imagen_data_uri(st.session_state[key_3d_frente]),
                 reverso_url=descargar_imagen_data_uri(st.session_state[key_3d_atras]),
+                interior_url=descargar_imagen_data_uri(st.session_state[key_3d_interior]),
+                borde_opacidad=float(st.session_state[key_3d_borde_op]),
                 spine_frac=float(st.session_state[key_3d_lomo_pct]) / 100.0,
                 usar_lomos_reverso=bool(st.session_state[key_3d_lomo_on]),
                 vel_giro=float(st.session_state[key_3d_vel]),
@@ -3251,6 +3409,7 @@ def mostrar_detalles(idx):
                 disco_idx=idx,
                 portada_orig_url=st.session_state[key_3d_frente],
                 reverso_orig_url=st.session_state[key_3d_atras],
+                interior_orig_url=st.session_state[key_3d_interior],
                 galeria_imagenes=galeria_fs,
                 ediciones_galeria=ediciones_fs,
                 has_more_editions=hay_mas_ediciones_fs,
@@ -3392,7 +3551,7 @@ def mostrar_detalles(idx):
         if not st.toggle("🎛️ Abrir editor (modelo 3D, datos y búsqueda de carátulas)", key=f"abrir_editor_{idx}"):
             st.caption("El editor se carga bajo demanda para que la ficha abra rápido. Actívalo para editar.")
         else:
-            st.markdown("#### 🎛️ Modelo 3D: portada, trasera y lomos")
+            st.markdown("#### 🎛️ Modelo 3D: portada, trasera, interior y bordes")
             with st.container(border=True):
                 col_3d_prev, col_3d_ctrl = st.columns([1.3, 1.7])
                 with col_3d_prev:
@@ -3402,6 +3561,8 @@ def mostrar_detalles(idx):
                         formato=disco.get("Formato", ""),
                         portada_url=descargar_imagen_data_uri(st.session_state[key_3d_frente]),
                         reverso_url=descargar_imagen_data_uri(st.session_state[key_3d_atras]),
+                        interior_url=descargar_imagen_data_uri(st.session_state[key_3d_interior]),
+                        borde_opacidad=float(st.session_state[key_3d_borde_op]),
                         spine_frac=float(st.session_state[key_3d_lomo_pct]) / 100.0,
                         usar_lomos_reverso=bool(st.session_state[key_3d_lomo_on]),
                         vel_giro=float(st.session_state[key_3d_vel]),
@@ -3414,6 +3575,7 @@ def mostrar_detalles(idx):
                         disco_idx=idx,
                         portada_orig_url=st.session_state[key_3d_frente],
                         reverso_orig_url=st.session_state[key_3d_atras],
+                        interior_orig_url=st.session_state[key_3d_interior],
                         galeria_imagenes=galeria_fs,
                         ediciones_galeria=ediciones_fs,
                         has_more_editions=hay_mas_ediciones_fs,
@@ -3470,7 +3632,7 @@ def mostrar_detalles(idx):
                                         st.divider()
 
                         with col_trasera:
-                            st.markdown("**🔙 Cara trasera / lomos**")
+                            st.markdown("**🔙 Trasera e interior**")
                             with st.container(height=320, border=True):
                                 for p_i, op in enumerate(opciones_pool):
                                     st.markdown("<div class='gal-edit-col'>", unsafe_allow_html=True)
@@ -3478,19 +3640,35 @@ def mostrar_detalles(idx):
                                     st.markdown("</div>", unsafe_allow_html=True)
                                     st.caption(op["etiqueta"])
                                     es_b = st.session_state[key_3d_atras] == op["url"]
-                                    if st.button("✅ Trasera" if es_b else "Usar trasera", key=f"set_b_3d_{idx}_{p_i}", use_container_width=True):
-                                        st.session_state[key_3d_atras] = op["url"]
-                                        _guardar_estado_3d()
-                                        _refrescar_dialogo(idx)
+                                    es_i = st.session_state[key_3d_interior] == op["url"]
+                                    b_col1, b_col2 = st.columns(2)
+                                    with b_col1:
+                                        if st.button("✅ Atrás" if es_b else "Atrás", key=f"set_b_3d_{idx}_{p_i}", use_container_width=True):
+                                            st.session_state[key_3d_atras] = op["url"]
+                                            _guardar_estado_3d()
+                                            _refrescar_dialogo(idx)
+                                    with b_col2:
+                                        if st.button("✅ Interior" if es_i else "Interior", key=f"set_i_3d_{idx}_{p_i}", use_container_width=True):
+                                            st.session_state[key_3d_interior] = op["url"]
+                                            _guardar_estado_3d()
+                                            _refrescar_dialogo(idx)
                                     if p_i < len(opciones_pool) - 1:
                                         st.divider()
 
-                        if st.button("🚫 Quitar imagen trasera", key=f"clr_b_3d_{idx}", use_container_width=True):
-                            st.session_state[key_3d_atras] = ""
-                            _guardar_estado_3d()
-                            _refrescar_dialogo(idx)
+                        c_clr1, c_clr2 = st.columns(2)
+                        with c_clr1:
+                            if st.button("🚫 Quitar trasera", key=f"clr_b_3d_{idx}", use_container_width=True):
+                                st.session_state[key_3d_atras] = ""
+                                _guardar_estado_3d()
+                                _refrescar_dialogo(idx)
+                        with c_clr2:
+                            if st.button("🚫 Quitar interior", key=f"clr_i_3d_{idx}", use_container_width=True):
+                                st.session_state[key_3d_interior] = ""
+                                _guardar_estado_3d()
+                                _refrescar_dialogo(idx)
 
-                    st.markdown("**📐 Ajuste de lomos laterales**")
+                    st.markdown("**📐 Bordes translúcidos y lomos laterales**")
+                    st.slider("Opacidad de bordes translúcidos", min_value=0.08, max_value=0.95, value=float(st.session_state[key_3d_borde_op]), step=0.02, key=key_3d_borde_op, on_change=_guardar_estado_3d)
                     st.checkbox("Extraer lomos desde los bordes de la imagen trasera", value=st.session_state[key_3d_lomo_on], key=key_3d_lomo_on, on_change=_guardar_estado_3d)
                     st.slider("Ancho de recorte por lomo (%)", min_value=0.0, max_value=15.0, value=float(st.session_state[key_3d_lomo_pct]), step=0.1, key=key_3d_lomo_pct, disabled=not st.session_state[key_3d_lomo_on], on_change=_guardar_estado_3d)
                     st.markdown("**🎬 Movimiento, ángulo y cámara**")
@@ -3507,6 +3685,7 @@ def mostrar_detalles(idx):
                         st.slider("Inclinación vertical (°)", min_value=-45.0, max_value=45.0, value=float(st.session_state[key_3d_ang_x]), step=1.0, key=key_3d_ang_x, on_change=_guardar_estado_3d)
                     st.slider("Distancia de cámara (zoom)", min_value=2.5, max_value=7.0, value=float(st.session_state[key_3d_zoom]), step=0.05, key=key_3d_zoom, on_change=_guardar_estado_3d)
                     if st.button("↺ Restablecer ajustes 3D", key=f"rst_3d_{idx}", use_container_width=True):
+                        st.session_state[key_3d_borde_op] = 0.28
                         st.session_state[key_3d_vel] = 1.0
                         st.session_state[key_3d_ang_y] = -20.0
                         st.session_state[key_3d_ang_x] = 5.0
