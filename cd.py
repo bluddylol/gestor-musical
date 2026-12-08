@@ -737,6 +737,7 @@ def _aplicar_payload_3d(payload, mantener_fs=False):
     st.session_state["reabrir_ficha_idx"] = idx_p
     if mantener_fs:
         st.session_state["mantener_fs_idx"] = idx_p
+        st.session_state["mantener_drawer_idx"] = bool(payload.get("drawer_abierto", True))
     return True
 
 
@@ -1969,6 +1970,7 @@ def render_caja_3d(
     galeria_imagenes=None,
     ediciones_galeria=None,
     iniciar_fullscreen=False,
+    iniciar_drawer=True,
 ):
     """Muestra un modelo 3D interactivo de la caja (jewel case / digipack / sleeve) giratoria con Three.js,
     con panel lateral derecho colapsable de edición 3D en pantalla completa."""
@@ -2031,6 +2033,7 @@ def render_caja_3d(
     brillo_val = max(0.3, min(2.5, float(brillo)))
     giro_ini_js = "true" if giro_inicial else "false"
     iniciar_fs_js = "true" if iniciar_fullscreen else "false"
+    iniciar_drawer_js = "true" if iniciar_drawer else "false"
     key_suffix_safe = json.dumps(str(key_suffix or ""))
 
     html = f"""
@@ -3016,21 +3019,11 @@ def render_caja_3d(
                   const nativeSetter = Object.getOwnPropertyDescriptor(pWin.HTMLInputElement.prototype, "value").set;
                   nativeSetter.call(targetInput, serializedPayload);
                   targetInput.dispatchEvent(new Event("input", {{ bubbles: true }}));
-                  targetInput.dispatchEvent(new Event("change", {{ bubbles: true }}));
-                  targetInput.dispatchEvent(new pWin.KeyboardEvent("keydown", {{
-                    key: "Enter",
-                    code: "Enter",
-                    keyCode: 13,
-                    which: 13,
-                    bubbles: true,
-                    cancelable: true,
-                  }}));
-                  targetInput.dispatchEvent(new Event("blur", {{ bubbles: true }}));
                   setTimeout(() => {{
                     if (pDoc.body.contains(targetBtn)) {{
                       targetBtn.click();
                     }}
-                  }}, 120);
+                  }}, 60);
                   return true;
                 }}
               }}
@@ -3038,11 +3031,15 @@ def render_caja_3d(
             return false;
           }}
 
+          let isSavingFs = false;
           btnSaveFs.addEventListener("click", async () => {{
+            if (isSavingFs) return;
             if (discoIdx < 0) {{
               fsStatusMsg.textContent = "Vista previa actualizada.";
               return;
             }}
+            isSavingFs = true;
+            btnSaveFs.disabled = true;
             const estabaEnFs = isAnyFullscreen();
             const drawerEstabaAbierto = container.classList.contains("drawer-open");
             const payload = {{
@@ -3111,6 +3108,7 @@ def render_caja_3d(
           btnCloseDrawer.addEventListener("click", () => toggleDrawer(false));
 
           const startInFullscreen = {iniciar_fs_js};
+          const startDrawerOpen = {iniciar_drawer_js};
           const widgetKeySuffix = {key_suffix_safe};
           let pseudoFs = false;
           function getEffectiveCameraZ(baseDist, wPx, hPx) {{
@@ -3161,26 +3159,43 @@ def render_caja_3d(
             try {{
               const frame = window.frameElement;
               if (!frame) return;
+              const pDoc = window.parent && window.parent.document;
+              const dialogBox = pDoc ? (pDoc.querySelector('[data-testid="stDialog"] [role="dialog"]') || pDoc.querySelector('[role="dialog"]')) : null;
               if (active) {{
-                if (!frame.dataset.origStyle) {{
+                if (frame.dataset.origStyle === undefined) {{
                   frame.dataset.origStyle = frame.getAttribute("style") || "";
                 }}
-                frame.style.position = "fixed";
-                frame.style.inset = "0";
-                frame.style.width = "100vw";
-                frame.style.height = "100vh";
-                frame.style.maxWidth = "100vw";
-                frame.style.maxHeight = "100vh";
-                frame.style.zIndex = "999999";
-                frame.style.border = "none";
-                frame.style.background = "#0e1117";
+                if (dialogBox && dialogBox.dataset.origFsTransform === undefined) {{
+                  dialogBox.dataset.origFsTransform = dialogBox.style.transform || "";
+                  dialogBox.style.transform = "none";
+                }}
+                frame.style.setProperty("position", "fixed", "important");
+                frame.style.setProperty("top", "0", "important");
+                frame.style.setProperty("left", "0", "important");
+                frame.style.setProperty("right", "0", "important");
+                frame.style.setProperty("bottom", "0", "important");
+                frame.style.setProperty("width", "100vw", "important");
+                frame.style.setProperty("height", "100vh", "important");
+                frame.style.setProperty("max-width", "100vw", "important");
+                frame.style.setProperty("max-height", "100vh", "important");
+                frame.style.setProperty("z-index", "2147483647", "important");
+                frame.style.setProperty("border", "none", "important");
+                frame.style.setProperty("margin", "0", "important");
+                frame.style.setProperty("background", "#0e1117", "important");
               }} else {{
+                if (dialogBox && dialogBox.dataset.origFsTransform !== undefined) {{
+                  dialogBox.style.transform = dialogBox.dataset.origFsTransform;
+                  delete dialogBox.dataset.origFsTransform;
+                }}
                 if (frame.dataset.origStyle !== undefined) {{
                   frame.setAttribute("style", frame.dataset.origStyle);
                   delete frame.dataset.origStyle;
                 }} else {{
                   frame.style.position = "";
-                  frame.style.inset = "";
+                  frame.style.top = "";
+                  frame.style.left = "";
+                  frame.style.right = "";
+                  frame.style.bottom = "";
                   frame.style.width = "100%";
                   frame.style.height = "280px";
                   frame.style.zIndex = "";
@@ -3396,12 +3411,19 @@ def render_caja_3d(
 
           if (startInFullscreen && !widgetKeySuffix.startsWith("ed_")) {{
             pseudoFs = true;
-            container.classList.add("pseudo-fs", "is-fs", "drawer-open");
-            fsTabArrow.textContent = "▶";
+            container.classList.add("pseudo-fs", "is-fs");
+            if (startDrawerOpen) {{
+              container.classList.add("drawer-open");
+              fsTabArrow.textContent = "▶";
+            }} else {{
+              container.classList.remove("drawer-open");
+              fsTabArrow.textContent = "◀";
+            }}
             fsStatusMsg.textContent = "✅ Cambios guardados en la ficha.";
             setTimeout(() => {{ fsStatusMsg.textContent = ""; }}, 2800);
             updateFsState();
-            setTimeout(resizeRenderer, 60);
+            requestAnimationFrame(resizeRenderer);
+            setTimeout(resizeRenderer, 80);
           }} else {{
             syncParentIframeFs(false);
           }}
@@ -3740,7 +3762,6 @@ def mostrar_detalles(idx):
             f"save_3d_bridge_{idx}",
             key=key_bridge_in,
             label_visibility="collapsed",
-            on_change=lambda: _procesar_puente_3d(desde_callback=True),
         )
         if st.button(f"apply_save_3d_{idx}", key=key_bridge_btn):
             if _procesar_puente_3d(desde_callback=False):
@@ -3791,6 +3812,7 @@ def mostrar_detalles(idx):
     )
 
     mantener_fs_ahora = (st.session_state.pop("mantener_fs_idx", None) == idx)
+    mantener_drawer_ahora = bool(st.session_state.pop("mantener_drawer_idx", True))
 
     with tab_ficha:
         if st.session_state.get(key_3d_guardado):
@@ -3837,6 +3859,7 @@ def mostrar_detalles(idx):
                 galeria_imagenes=galeria_fs,
                 ediciones_galeria=ediciones_fs,
                 iniciar_fullscreen=mantener_fs_ahora,
+                iniciar_drawer=mantener_drawer_ahora,
             )
             if st.button("🎨 Cambiar a carátula digital", key=f"dig_fix_{idx}", use_container_width=True):
                 nueva_portada = buscar_portada_digital(disco["Artista"], disco["Álbum"], tamano=1000)
