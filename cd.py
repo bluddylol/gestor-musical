@@ -30,7 +30,17 @@ def obtener_secreto(nombre):
 
 DISCOGS_TOKEN = obtener_secreto("DISCOGS_TOKEN")
 GEMINI_API_KEY = obtener_secreto("GEMINI_API_KEY")
-GEMINI_MODELO = obtener_secreto("GEMINI_MODELO") or "gemini-3.8-flash"
+GEMINI_MODELO = obtener_secreto("GEMINI_MODELO") or "gemini-2.5-flash"
+
+
+def _es_url_segura(url):
+    u = str(url or "").strip().lower()
+    return u.startswith(("http://", "https://", "data:image/"))
+
+
+def _limpiar_url_imagen(url):
+    u = str(url or "").strip()
+    return u if _es_url_segura(u) else ""
 
 if not DISCOGS_TOKEN:
     st.error('Falta DISCOGS_TOKEN. Créalo en `.streamlit/secrets.toml` con la línea '
@@ -189,9 +199,14 @@ def _actualizar_cache_sesion(archivo, df):
 
 
 def guardar_csv(df, archivo, sincronizar_sheets=True):
+    cache_key = "_df_col_cache" if archivo == ARCHIVO_COLECCION else ("_df_wish_cache" if archivo == ARCHIVO_WISHLIST else "")
+    df_prev = st.session_state.get(cache_key) if cache_key else None
+    sin_cambios = isinstance(df_prev, pd.DataFrame) and df.fillna("").astype(str).equals(df_prev.fillna("").astype(str))
     _respaldar_archivo(archivo)
     df.to_csv(archivo, index=False, sep=";", encoding="utf-8-sig")
     _actualizar_cache_sesion(archivo, df)
+    if not sincronizar_sheets or sin_cambios:
+        return
     if not sincronizar_sheets:
         return
     try:
@@ -218,39 +233,7 @@ def cargar_datos(archivo, columnas):
         df = pd.read_csv(archivo, sep=sep, dtype=str, keep_default_na=False)
     else:
         df = pd.DataFrame(columns=columnas)
-    for col in columnas:
-        if col not in df.columns:
-            df[col] = ""
-    for col in ("Año", "Año_Lanzamiento", "Discogs_ID"):
-        if col in df.columns:
-            df[col] = df[col].astype(str).str.replace(r"\.0$", "", regex=True)
-    for col in COLS_NUMERICAS:
-        if col in df.columns:
-            df[col] = pd.to_numeric(df[col], errors="coerce")
-    if "Lomo_3D_Activo" in df.columns:
-        df["Lomo_3D_Activo"] = df["Lomo_3D_Activo"].apply(
-            lambda v: "0" if str(v).strip().lower() in ("0", "false", "no") else "1"
-        )
-    if "Lomo_3D_Pct" in df.columns:
-        df["Lomo_3D_Pct"] = df["Lomo_3D_Pct"].apply(
-            lambda v: str(v).strip() if str(v).strip() else "4.3"
-        )
-    if "Borde_3D_Opacidad" in df.columns:
-        df["Borde_3D_Opacidad"] = df["Borde_3D_Opacidad"].apply(
-            lambda v: str(v).strip() if str(v).strip() else "0.28"
-        )
-    defaults_3d = {
-        "Vel_3D": "1.0",
-        "Ang_Y_3D": "-20.0",
-        "Ang_X_3D": "5.0",
-        "Zoom_3D": "4.05",
-        "Brillo_3D": "1.15",
-        "Giro_Ini_3D": "1",
-    }
-    for c_3d, d_val in defaults_3d.items():
-        if c_3d in df.columns:
-            df[c_3d] = df[c_3d].apply(lambda v, dv=d_val: str(v).strip() if str(v).strip() else dv)
-    return df[columnas]
+    return _normalizar_df_sheets(df, columnas)
 
 
 def a_numero(valor):
@@ -718,9 +701,9 @@ def _aplicar_payload_3d(payload, diferir=False):
     idx_p = int(payload.get("idx", -1))
     if idx_p not in df_col.index:
         return False, "Este disco ya no está disponible en la colección."
-    frente_u = str(payload.get("frente_url", "") or "").strip()
-    atras_u = str(payload.get("atras_url", "") or "").strip()
-    interior_u = str(payload.get("interior_url", "") or "").strip()
+    frente_u = _limpiar_url_imagen(payload.get("frente_url", ""))
+    atras_u = _limpiar_url_imagen(payload.get("atras_url", ""))
+    interior_u = _limpiar_url_imagen(payload.get("interior_url", ""))
     borde_op = max(0.05, min(1.0, float(payload.get("borde_opacidad", 0.28))))
     lomo_on = bool(payload.get("lomo_on", True))
     lomo_pct = float(payload.get("lomo_pct", 4.3))
@@ -2431,6 +2414,9 @@ def render_caja_3d(
             }}
             if (useSpineFromBack && spineFracCfg > 0.0) {{
               const f = Math.max(0.0, Math.min(0.22, spineFracCfg));
+              if (backMat.map && backMat.map !== defaultBackTex && backMat.map !== currentBackTex) backMat.map.dispose();
+              if (spineRightMat.map && spineRightMat.map !== defaultSpineTex && spineRightMat.map !== currentBackTex) spineRightMat.map.dispose();
+              if (spineLeftMat.map && spineLeftMat.map !== defaultSpineTex && spineLeftMat.map !== currentBackTex) spineLeftMat.map.dispose();
               const backTexCenter = currentBackTex.clone();
               backTexCenter.anisotropy = maxAniso;
               backTexCenter.needsUpdate = true;
@@ -4068,7 +4054,10 @@ def panel_resultados(resultados, clave, nota_wishlist):
         rel_completo = None
 
     opciones_img = obtener_opciones_portada(elegido, rel_completo)
-    url_custom = st.text_input("O pega una URL de imagen propia (opcional)", key=f"url_img_{clave}_{elegido['id']}", placeholder="https://...").strip()
+    url_custom_raw = st.text_input("O pega una URL de imagen propia (opcional)", key=f"url_img_{clave}_{elegido['id']}", placeholder="https://...").strip()
+    url_custom = _limpiar_url_imagen(url_custom_raw)
+    if url_custom_raw and not url_custom:
+        st.warning("La URL debe comenzar con http://, https:// o data:image/.")
 
     if url_custom:
         portada_final = url_custom
@@ -4505,26 +4494,98 @@ def pagina_exportar():
 
 
 @st.cache_data(ttl=21600, show_spinner=False)
-def consultar_gemini_cached(consulta_normalizada, modelo_nombre, api_key):
-    genai.configure(api_key=api_key)
+def consultar_gemini_cached(consulta_normalizada, modelo_nombre):
+    if not GEMINI_API_KEY:
+        raise ValueError("Falta GEMINI_API_KEY en secrets.toml o variables de entorno.")
+    genai.configure(api_key=GEMINI_API_KEY)
     prompt = f"""Eres un experto en coleccionismo de formatos físicos musicales (CDs, Vinilos).
-El usuario busca información sobre esta rareza o pista: "{consulta_normalizada}".
-Responde ÚNICAMENTE con un objeto JSON válido con las claves: explicacion, artist, release_title, year, country, label."""
+El usuario busca información sobre esta rareza, código de matriz, edición o pista: "{consulta_normalizada}".
+Responde ÚNICAMENTE con un objeto JSON válido (sin markdown ni texto extra) con exactamente estas claves:
+"explicacion", "artist", "release_title", "year", "country", "label", "discogs_query"."""
     modelo = genai.GenerativeModel(modelo_nombre)
     respuesta = modelo.generate_content(prompt, request_options={"timeout": 25}).text.strip()
     respuesta_limpia = re.sub(r"^```(?:json)?|```$", "", respuesta, flags=re.MULTILINE).strip()
-    return json.loads(respuesta_limpia)
+    match_json = re.search(r"\{.*\}", respuesta_limpia, flags=re.DOTALL)
+    if match_json:
+        respuesta_limpia = match_json.group(0)
+    datos = json.loads(respuesta_limpia)
+    if not isinstance(datos, dict):
+        raise ValueError("La respuesta de Gemini no tuvo el formato JSON esperado.")
+    return datos
 
 
 def pagina_detective():
     st.header("🕵️ Detective Musical impulsado por Gemini")
-    consulta = st.text_area("Describe la rareza o pista", height=100)
-    if st.button("🔍 Investigar y Buscar en Discogs") and consulta.strip() and GEMINI_API_KEY:
-        try:
-            datos_ia = consultar_gemini_cached(consulta.strip(), GEMINI_MODELO, GEMINI_API_KEY)
+    st.caption("Describe una edición rara, código grabado en el disco, variante de portada o pista y Gemini sugerirá la edición exacta para buscarla en Discogs.")
+    if not GEMINI_API_KEY:
+        st.warning("Configura `GEMINI_API_KEY` en `.streamlit/secrets.toml` para habilitar el Detective IA.")
+        return
+
+    consulta = st.text_area(
+        "Describe la rareza o pista",
+        height=110,
+        placeholder="Ej: CD japonés de 1987 con obi negro y precio ¥3,200, matriz CSR COMPACT DISC...",
+        key="detective_consulta",
+    )
+    if st.button("🔍 Investigar y Buscar en Discogs", type="primary"):
+        q_clean = re.sub(r"\s+", " ", consulta or "").strip()
+        if not q_clean:
+            st.warning("Escribe una descripción o pista para investigar.")
+        else:
+            try:
+                with st.spinner("Consultando a Gemini y buscando coincidencias en Discogs..."):
+                    datos_ia = consultar_gemini_cached(q_clean, GEMINI_MODELO)
+                    st.session_state["detective_datos_ia"] = datos_ia
+
+                    query_dc = str(datos_ia.get("discogs_query") or "").strip()
+                    if not query_dc:
+                        partes_q = [
+                            str(datos_ia.get("artist") or "").strip(),
+                            str(datos_ia.get("release_title") or "").strip(),
+                            str(datos_ia.get("year") or "").strip(),
+                            str(datos_ia.get("country") or "").strip(),
+                            str(datos_ia.get("label") or "").strip(),
+                        ]
+                        query_dc = " ".join(p for p in partes_q if p)
+
+                    st.session_state["detective_query_dc"] = query_dc
+                    if query_dc:
+                        try:
+                            st.session_state["res_detective"] = buscar_discogs({"q": query_dc})
+                            st.session_state.pop("idx_elegido_detective", None)
+                        except DiscogsError as e_dc:
+                            st.session_state.pop("res_detective", None)
+                            st.warning(f"Gemini identificó la edición, pero falló la búsqueda en Discogs: {e_dc}")
+            except Exception as e:
+                st.error(f"No se pudo completar el análisis con Gemini: {e}")
+
+    datos_ia = st.session_state.get("detective_datos_ia")
+    if datos_ia:
+        with st.container(border=True):
+            st.markdown("### 🧠 Análisis del Detective IA")
             st.write(datos_ia.get("explicacion", ""))
-        except Exception as e:
-            st.error(str(e))
+            fichas_ia = [
+                ("Artista", datos_ia.get("artist")),
+                ("Álbum / Edición", datos_ia.get("release_title")),
+                ("Año", datos_ia.get("year")),
+                ("País", datos_ia.get("country")),
+                ("Sello", datos_ia.get("label")),
+            ]
+            cols_ia = st.columns(5)
+            for c_ia, (lbl, val) in zip(cols_ia, fichas_ia):
+                c_ia.metric(lbl, str(val or "—"))
+
+            q_sugerida = st.session_state.get("detective_query_dc", "")
+            if q_sugerida:
+                if st.button("➡️ Abrir esta búsqueda en la pestaña Buscar", key="detective_ir_buscar"):
+                    st.session_state["buscar_consulta"] = q_sugerida
+                    st.session_state["_last_q_buscar"] = ""
+                    st.session_state["nav_pagina"] = "🔍 Buscar"
+                    st.rerun()
+
+    res_det = st.session_state.get("res_detective")
+    if res_det:
+        panel_resultados(res_det, "detective", "Identificado con Detective IA")
 
 
 PAGINAS = {
