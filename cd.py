@@ -4301,4 +4301,9 @@ with st.sidebar:
     m1.metric("Colección", len(df_col))
     m2.metric("Wishlist", len(df_wish))
 
+
+# --- Mejora 3D (cd-v6_3_3_4): Bordes translúcidos de jewel case e imagen interior ---
+# Permite configurar opacidad/translucidez de los bordes del jewel case y una imagen interior
+# (booklet / bandeja / disco) visible al girar o a través de los bordes translúcidos.
+
 PAGINAS[pagina]()
