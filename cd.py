@@ -175,9 +175,17 @@ def _respaldar_archivo(archivo):
         pass  # un fallo al respaldar nunca debe impedir guardar tus datos
 
 
+def _actualizar_cache_sesion(archivo, df):
+    if archivo == ARCHIVO_COLECCION:
+        st.session_state["_df_col_cache"] = df.copy()
+    elif archivo == ARCHIVO_WISHLIST:
+        st.session_state["_df_wish_cache"] = df.copy()
+
+
 def guardar_csv(df, archivo, sincronizar_sheets=True):
     _respaldar_archivo(archivo)
     df.to_csv(archivo, index=False, sep=";", encoding="utf-8-sig")
+    _actualizar_cache_sesion(archivo, df)
     if not sincronizar_sheets:
         return
     try:
@@ -218,18 +226,9 @@ def cargar_datos(archivo, columnas):
             lambda v: "0" if str(v).strip().lower() in ("0", "false", "no") else "1"
         )
     if "Lomo_3D_Pct" in df.columns:
-        def _norm_lomo_pct(v):
-            s = str(v).strip().replace(",", ".")
-            if not s or s.lower() == "nan":
-                return "4.2"
-            try:
-                val = float(s)
-                if abs(val - 6.5) < 1e-6:
-                    return "4.2"
-                return str(min(10.0, max(0.0, val)))
-            except ValueError:
-                return "4.2"
-        df["Lomo_3D_Pct"] = df["Lomo_3D_Pct"].apply(_norm_lomo_pct)
+        df["Lomo_3D_Pct"] = df["Lomo_3D_Pct"].apply(
+            lambda v: str(v).strip() if str(v).strip() else "4.3"
+        )
     defaults_3d = {
         "Vel_3D": "1.0",
         "Ang_Y_3D": "-20.0",
@@ -400,18 +399,9 @@ def _normalizar_df_sheets(df, columnas):
             lambda v: "0" if str(v).strip().lower() in ("0", "false", "no") else "1"
         )
     if "Lomo_3D_Pct" in out.columns:
-        def _norm_lomo_pct_sheets(v):
-            s = str(v).strip().replace(",", ".")
-            if not s or s.lower() == "nan":
-                return "4.2"
-            try:
-                val = float(s)
-                if abs(val - 6.5) < 1e-6:
-                    return "4.2"
-                return str(min(10.0, max(0.0, val)))
-            except ValueError:
-                return "4.2"
-        out["Lomo_3D_Pct"] = out["Lomo_3D_Pct"].apply(_norm_lomo_pct_sheets)
+        out["Lomo_3D_Pct"] = out["Lomo_3D_Pct"].apply(
+            lambda v: str(v).strip() if str(v).strip() and str(v).strip().lower() != "nan" else "4.3"
+        )
     defaults_3d = {
         "Vel_3D": "1.0",
         "Ang_Y_3D": "-20.0",
@@ -522,7 +512,8 @@ def escribir_pestana_sheets(df, titulo_pestana, columnas):
                 ws.add_cols(req_cols - ws.col_count)
             # Primero se escribe lo nuevo y DESPUÉS se limpia lo que sobra. Antes se hacía clear() primero, y un
             # fallo a mitad de camino dejaba la hoja vacía.
-            ws.update(range_name="A1", values=matriz, value_input_option="USER_ENTERED")
+            # RAW evita que Sheets altere códigos de barras con ceros a la izquierda, matrices IFPI o fechas.
+            ws.update(range_name="A1", values=matriz, value_input_option="RAW")
             sobrantes = []
             if ws.row_count > len(matriz):
                 sobrantes.append(f"A{len(matriz) + 1}:{_a1(ws.row_count, ws.col_count)}")
@@ -642,44 +633,26 @@ def render_panel_google_sheets(
                 st.error(str(e))
 
 
-@st.cache_resource(show_spinner=False)
-def _estado_arranque_sheets():
-    """{archivo: True} de lo que ya se cargó desde Sheets en este proceso (se hace una sola vez por arranque)."""
-    return {}
-
-
 def _cargar_con_respaldo_sheets(archivo, columnas, idx_tab):
-    """Google Sheets es la fuente de verdad: en Streamlit Cloud el CSV local es efímero (o viene del repositorio y
-    puede estar desactualizado). La primera vez que arranca el proceso se descarga la pestaña y sustituye al CSV
-    local. Antes solo se leía Sheets si el CSV no existía, así que un CSV viejo ganaba siempre y pisaba la hoja."""
-    df = cargar_datos(archivo, columnas)
+    cache_key = "_df_col_cache" if archivo == ARCHIVO_COLECCION else "_df_wish_cache"
+    if cache_key in st.session_state and isinstance(st.session_state[cache_key], pd.DataFrame):
+        return st.session_state[cache_key].copy()
+
     try:
         cfg = _obtener_config_sheets()
+        if cfg[0]:
+            df_rem = leer_pestana_sheets(cfg[idx_tab], columnas)
+            if not df_rem.empty or not os.path.exists(archivo):
+                guardar_csv(df_rem, archivo, sincronizar_sheets=False)
+                _marcar_sync(cfg[idx_tab])
+                st.session_state[cache_key] = df_rem.copy()
+                return df_rem
     except Exception:
-        return df
-    if not cfg[0]:
-        return df
-    estado = _estado_arranque_sheets()
-    if estado.get(archivo):
-        return df
-    estado[archivo] = True  # se marca antes de consultar: si falla, no se reintenta en cada rerun
-    try:
-        df_rem = leer_pestana_sheets(cfg[idx_tab], columnas)
-    except Exception as e:
-        st.session_state["aviso_error"] = f"No se pudo leer Google Sheets al arrancar; se usa el CSV local: {e}"
-        return df
-    if df_rem.empty:
-        return df
-    filas_locales = len(df)
-    if filas_locales and filas_locales != len(df_rem):
-        st.session_state["aviso"] = (
-            f"Se cargó Google Sheets ({len(df_rem)} filas); el CSV local tenía {filas_locales}. "
-            f"La copia del CSV anterior quedó en `{CARPETA_BACKUPS}/`."
-        )
-    _respaldar_archivo(archivo)
-    guardar_csv(df_rem, archivo, sincronizar_sheets=False)
-    _marcar_sync(cfg[idx_tab])
-    return cargar_datos(archivo, columnas)
+        pass
+
+    df = cargar_datos(archivo, columnas)
+    st.session_state[cache_key] = df.copy()
+    return df
 
 
 df_col = _cargar_con_respaldo_sheets(ARCHIVO_COLECCION, COLS_COLECCION, 1)
@@ -715,64 +688,52 @@ def _aplicar_nav_ficha_desde_url():
 _aplicar_nav_ficha_desde_url()
 
 
-def _aplicar_payload_3d(payload, mantener_fs=False):
-    """Guarda en df_col, session_state y CSV/Sheets los ajustes recibidos desde el visor 3D."""
-    idx_p = int(payload.get("idx", -1))
-    if idx_p not in df_col.index:
-        return False
-    frente_u = str(payload.get("frente_url", "") or "").strip()
-    atras_u = str(payload.get("atras_url", "") or "").strip()
-    lomo_on = bool(payload.get("lomo_on", True))
-    lomo_pct = min(10.0, max(0.0, float(payload.get("lomo_pct", 4.2))))
-    vel = float(payload.get("vel", 1.0))
-    ang_y = float(payload.get("ang_y", -20.0))
-    ang_x = float(payload.get("ang_x", 5.0))
-    zoom = float(payload.get("zoom", 4.05))
-    brillo = float(payload.get("brillo", 1.15))
-    giro_ini = bool(payload.get("giro_ini", True))
-
-    if frente_u:
-        df_col.loc[idx_p, "Portada_3D_Frente"] = frente_u
-        st.session_state[f"3d_frente_url_{idx_p}"] = frente_u
-        st.session_state[f"_last_csv_frente_{idx_p}"] = frente_u
-    atras_norm = atras_u if atras_u else "__NONE__"
-    df_col.loc[idx_p, "Portada_3D_Atras"] = atras_norm
-    st.session_state[f"3d_atras_url_{idx_p}"] = atras_u
-    st.session_state[f"_last_csv_atras_{idx_p}"] = atras_norm
-    df_col.loc[idx_p, "Lomo_3D_Activo"] = "1" if lomo_on else "0"
-    st.session_state[f"3d_lomo_on_{idx_p}"] = lomo_on
-    df_col.loc[idx_p, "Lomo_3D_Pct"] = str(lomo_pct)
-    st.session_state[f"3d_lomo_pct_{idx_p}"] = lomo_pct
-    df_col.loc[idx_p, "Vel_3D"] = str(vel)
-    st.session_state[f"3d_vel_{idx_p}"] = vel
-    df_col.loc[idx_p, "Ang_Y_3D"] = str(ang_y)
-    st.session_state[f"3d_ang_y_{idx_p}"] = ang_y
-    df_col.loc[idx_p, "Ang_X_3D"] = str(ang_x)
-    st.session_state[f"3d_ang_x_{idx_p}"] = ang_x
-    df_col.loc[idx_p, "Zoom_3D"] = str(zoom)
-    st.session_state[f"3d_zoom_{idx_p}"] = zoom
-    df_col.loc[idx_p, "Brillo_3D"] = str(brillo)
-    st.session_state[f"3d_brillo_{idx_p}"] = brillo
-    df_col.loc[idx_p, "Giro_Ini_3D"] = "1" if giro_ini else "0"
-    st.session_state[f"3d_giro_ini_{idx_p}"] = giro_ini
-
-    guardar_csv(df_col, ARCHIVO_COLECCION)
-    st.session_state[f"3d_guardado_msg_{idx_p}"] = "Ajustes 3D guardados en la ficha."
-    st.session_state["reabrir_ficha_idx"] = idx_p
-    if mantener_fs:
-        st.session_state["mantener_fs_idx"] = idx_p
-        st.session_state["mantener_drawer_idx"] = bool(payload.get("drawer_abierto", True))
-    return True
-
-
 def _aplicar_guardado_3d_desde_url():
-    """Aplica cambios del editor 3D en pantalla completa enviados vía query_params (respaldo)."""
+    """Aplica cambios del editor 3D en pantalla completa enviados vía query_params."""
     raw = st.query_params.get("save_3d")
     if not raw:
         return
     try:
         payload = json.loads(raw)
-        _aplicar_payload_3d(payload, mantener_fs=True)
+        idx_p = int(payload.get("idx", -1))
+        if idx_p in df_col.index:
+            frente_u = str(payload.get("frente_url", "") or "").strip()
+            atras_u = str(payload.get("atras_url", "") or "").strip()
+            lomo_on = bool(payload.get("lomo_on", True))
+            lomo_pct = float(payload.get("lomo_pct", 4.3))
+            vel = float(payload.get("vel", 1.0))
+            ang_y = float(payload.get("ang_y", -20.0))
+            ang_x = float(payload.get("ang_x", 5.0))
+            zoom = float(payload.get("zoom", 4.05))
+            brillo = float(payload.get("brillo", 1.15))
+            giro_ini = bool(payload.get("giro_ini", True))
+
+            if frente_u:
+                df_col.loc[idx_p, "Portada_3D_Frente"] = frente_u
+                st.session_state[f"3d_frente_url_{idx_p}"] = frente_u
+            df_col.loc[idx_p, "Portada_3D_Atras"] = atras_u if atras_u else "__NONE__"
+            st.session_state[f"3d_atras_url_{idx_p}"] = atras_u
+            df_col.loc[idx_p, "Lomo_3D_Activo"] = "1" if lomo_on else "0"
+            st.session_state[f"3d_lomo_on_{idx_p}"] = lomo_on
+            df_col.loc[idx_p, "Lomo_3D_Pct"] = str(lomo_pct)
+            st.session_state[f"3d_lomo_pct_{idx_p}"] = lomo_pct
+            df_col.loc[idx_p, "Vel_3D"] = str(vel)
+            st.session_state[f"3d_vel_{idx_p}"] = vel
+            df_col.loc[idx_p, "Ang_Y_3D"] = str(ang_y)
+            st.session_state[f"3d_ang_y_{idx_p}"] = ang_y
+            df_col.loc[idx_p, "Ang_X_3D"] = str(ang_x)
+            st.session_state[f"3d_ang_x_{idx_p}"] = ang_x
+            df_col.loc[idx_p, "Zoom_3D"] = str(zoom)
+            st.session_state[f"3d_zoom_{idx_p}"] = zoom
+            df_col.loc[idx_p, "Brillo_3D"] = str(brillo)
+            st.session_state[f"3d_brillo_{idx_p}"] = brillo
+            df_col.loc[idx_p, "Giro_Ini_3D"] = "1" if giro_ini else "0"
+            st.session_state[f"3d_giro_ini_{idx_p}"] = giro_ini
+
+            guardar_csv(df_col, ARCHIVO_COLECCION)
+            if "aviso_error" not in st.session_state:
+                st.session_state[f"3d_guardado_msg_{idx_p}"] = "Ajustes 3D y portada guardados en Google Sheets."
+            st.session_state["reabrir_ficha_idx"] = idx_p
     except Exception as e:
         st.session_state["aviso_error"] = f"No se pudieron guardar los ajustes 3D: {e}"
     finally:
@@ -1888,21 +1849,10 @@ def obtener_imagenes_release_discogs(release_id):
     return salida
 
 
-def construir_ediciones_galeria_3d(
-    disco,
-    portada_guardada,
-    solo_guardada=False,
-    frente_actual="",
-    reverso_actual="",
-):
+def construir_ediciones_galeria_3d(disco, portada_guardada, solo_guardada=False):
     """Construye las ediciones disponibles (con sus imágenes convertidas a data_uri) para el selector en pantalla completa 3D."""
     ediciones = []
     d_id_guardado = str(disco.get("Discogs_ID", "") or "").strip()
-    frente_act = str(frente_actual or "").strip()
-    reverso_act = str(reverso_actual or "").strip()
-    if reverso_act == "__NONE__":
-        reverso_act = ""
-
     if solo_guardada:
         # Rápido: solo tu edición guardada (1 consulta). No se buscan las demás versiones en Discogs.
         versiones = [{"id": d_id_guardado, "etiqueta": "⭐ Tu edición guardada"}] if d_id_guardado else []
@@ -1917,42 +1867,33 @@ def construir_ediciones_galeria_3d(
                 list(pool.map(lambda v: obtener_imagenes_release_discogs(v["id"]), versiones))
 
     # Todas las imágenes se descargan en paralelo antes de armar la galería
-    urls_previas = [u for u in (frente_act, reverso_act, portada_guardada) if u]
+    urls_previas = [portada_guardada] if portada_guardada else []
     for ver in versiones:
         urls_previas += [im.get("url", "") for im in obtener_imagenes_release_discogs(ver["id"])]
     precargar_imagenes(urls_previas)
 
-    def _agregar_imagenes_activas(imgs_lista, vistas_set):
-        for etq_act, u_act in (
-            ("🖼️ Frente actual", frente_act),
-            ("🔙 Reverso actual", reverso_act),
-            ("📌 Portada guardada", portada_guardada),
-        ):
-            if u_act and u_act not in vistas_set:
-                vistas_set.add(u_act)
-                imgs_lista.append({
-                    "etiqueta": etq_act,
-                    "url": u_act,
-                    "data_uri": descargar_imagen_data_uri(u_act),
-                })
-
-    if not versiones:
-        imgs_base = []
-        vistas_base = set()
-        _agregar_imagenes_activas(imgs_base, vistas_base)
-        if imgs_base:
-            ediciones.append({
-                "id": "guardada",
-                "etiqueta": "📌 Imágenes guardadas",
-                "imagenes": imgs_base,
-            })
+    if not versiones and portada_guardada:
+        ediciones.append({
+            "id": "guardada",
+            "etiqueta": "📌 Portada guardada",
+            "imagenes": [{
+                "etiqueta": "📌 Portada guardada",
+                "url": portada_guardada,
+                "data_uri": descargar_imagen_data_uri(portada_guardada),
+            }],
+        })
         return ediciones
 
     for idx_v, ver in enumerate(versiones):
         imgs_ed = []
         urls_vistas = set()
-        if idx_v == 0:
-            _agregar_imagenes_activas(imgs_ed, urls_vistas)
+        if idx_v == 0 and portada_guardada:
+            urls_vistas.add(portada_guardada)
+            imgs_ed.append({
+                "etiqueta": "📌 Portada guardada",
+                "url": portada_guardada,
+                "data_uri": descargar_imagen_data_uri(portada_guardada),
+            })
         for im in obtener_imagenes_release_discogs(ver["id"]):
             u_raw = str(im.get("url", "") or "").strip()
             if u_raw and u_raw not in urls_vistas:
@@ -1979,7 +1920,7 @@ def render_caja_3d(
     formato="",
     portada_url="",
     reverso_url="",
-    spine_frac=0.042,
+    spine_frac=0.043,
     usar_lomos_reverso=True,
     vel_giro=1.0,
     ang_y_deg=-20.0,
@@ -1993,8 +1934,6 @@ def render_caja_3d(
     reverso_orig_url="",
     galeria_imagenes=None,
     ediciones_galeria=None,
-    iniciar_fullscreen=False,
-    iniciar_drawer=True,
 ):
     """Muestra un modelo 3D interactivo de la caja (jewel case / digipack / sleeve) giratoria con Three.js,
     con panel lateral derecho colapsable de edición 3D en pantalla completa."""
@@ -2056,9 +1995,6 @@ def render_caja_3d(
     cam_dist_val = max(2.2, min(8.0, float(cam_dist)))
     brillo_val = max(0.3, min(2.5, float(brillo)))
     giro_ini_js = "true" if giro_inicial else "false"
-    iniciar_fs_js = "true" if iniciar_fullscreen else "false"
-    iniciar_drawer_js = "true" if iniciar_drawer else "false"
-    key_suffix_safe = json.dumps(str(key_suffix or ""))
 
     html = f"""
     <!DOCTYPE html>
@@ -2092,17 +2028,17 @@ def render_caja_3d(
         }}
         #wrap.pseudo-fs {{
           position: fixed !important;
-          inset: 0 !important;
-          width: 100vw !important;
-          height: 100vh !important;
+          inset: 14px !important;
+          width: calc(100vw - 28px) !important;
+          height: calc(100vh - 28px) !important;
           z-index: 999999 !important;
-          border-radius: 0 !important;
-          box-shadow: none;
+          border-radius: 14px !important;
+          box-shadow: 0 20px 60px rgba(0, 0, 0, 0.75);
         }}
-        #wrap.native-fs, #wrap:fullscreen, #wrap:-webkit-full-screen {{
-          width: 100vw !important;
-          height: 100vh !important;
-          border-radius: 0 !important;
+        #wrap:fullscreen, #wrap:-webkit-full-screen {{
+          width: 100vw;
+          height: 100vh;
+          border-radius: 0;
         }}
         #controls {{
           position: absolute;
@@ -2473,9 +2409,9 @@ def render_caja_3d(
               <div class="ctrl-row">
                 <div class="ctrl-label">
                   <span>Recorte por lomo</span>
-                  <span id="valLomoPct">4.2%</span>
+                  <span id="valLomoPct">4.3%</span>
                 </div>
-                <input type="range" id="rngLomoPct" min="0" max="10" step="0.1" />
+                <input type="range" id="rngLomoPct" min="0" max="15" step="0.1" />
               </div>
             </div>
 
@@ -2793,18 +2729,7 @@ def render_caja_3d(
                 frontMat.needsUpdate = true;
               }},
               undefined,
-              () => {{
-                const imgEl = new Image();
-                imgEl.onload = () => {{
-                  const tex2 = new THREE.Texture(imgEl);
-                  tex2.anisotropy = maxAniso;
-                  tex2.colorSpace = THREE.SRGBColorSpace;
-                  tex2.needsUpdate = true;
-                  frontMat.map = tex2;
-                  frontMat.needsUpdate = true;
-                }};
-                imgEl.src = srcUrl;
-              }}
+              () => {{}}
             );
           }}
 
@@ -2824,18 +2749,7 @@ def render_caja_3d(
                 applyBackAndSpineMapping();
               }},
               undefined,
-              () => {{
-                const imgEl = new Image();
-                imgEl.onload = () => {{
-                  const tex2 = new THREE.Texture(imgEl);
-                  tex2.anisotropy = maxAniso;
-                  tex2.colorSpace = THREE.SRGBColorSpace;
-                  tex2.needsUpdate = true;
-                  currentBackTex = tex2;
-                  applyBackAndSpineMapping();
-                }};
-                imgEl.src = srcUrl;
-              }}
+              () => {{}}
             );
           }}
 
@@ -3028,7 +2942,7 @@ def render_caja_3d(
 
           btnResetFs.addEventListener("click", () => {{
             useSpineFromBack = true;
-            spineFracCfg = 0.042;
+            spineFracCfg = 0.043;
             spinSpeedMult = 1.0;
             applyBrightness(1.15);
             initYaw = (-20 * Math.PI) / 180.0;
@@ -3043,53 +2957,11 @@ def render_caja_3d(
             setTimeout(() => {{ fsStatusMsg.textContent = ""; }}, 2200);
           }});
 
-          function enviarGuardadoAStreamlit(serializedPayload, mantenerFs) {{
-            try {{
-              const pWin = window.parent;
-              const pDoc = pWin && pWin.document;
-              if (pDoc) {{
-                const targetInput = pDoc.querySelector(`input[aria-label="save_3d_bridge_${{discoIdx}}"]`);
-                const btns = Array.from(pDoc.querySelectorAll('button'));
-                const targetBtn = btns.find((b) => (b.innerText || b.textContent || "").trim() === `apply_save_3d_${{discoIdx}}`);
-                if (targetInput && targetBtn) {{
-                  const boxIn = targetInput.closest('[data-testid="stTextInput"]');
-                  if (boxIn && boxIn.style.display === "none") {{
-                    boxIn.style.display = "block";
-                    boxIn.style.position = "fixed";
-                    boxIn.style.left = "-9999px";
-                    boxIn.style.top = "0";
-                    boxIn.style.width = "1px";
-                    boxIn.style.height = "1px";
-                    boxIn.style.opacity = "0";
-                  }}
-                  // Streamlit solo envía el valor de un text_input al servidor al perder el foco o con Enter.
-                  // Antes solo se lanzaba "input" y se hacía clic al botón, así que Python recibía el campo vacío.
-                  targetInput.focus();
-                  const nativeSetter = Object.getOwnPropertyDescriptor(pWin.HTMLInputElement.prototype, "value").set;
-                  nativeSetter.call(targetInput, serializedPayload);
-                  targetInput.dispatchEvent(new Event("input", {{ bubbles: true }}));
-                  setTimeout(() => {{
-                    targetInput.dispatchEvent(new KeyboardEvent("keydown", {{ key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }}));
-                    targetInput.blur();
-                  }}, 80);
-                  return true;
-                }}
-              }}
-            }} catch (_) {{}}
-            return false;
-          }}
-
-          let isSavingFs = false;
           btnSaveFs.addEventListener("click", async () => {{
-            if (isSavingFs) return;
             if (discoIdx < 0) {{
               fsStatusMsg.textContent = "Vista previa actualizada.";
               return;
             }}
-            isSavingFs = true;
-            btnSaveFs.disabled = true;
-            const estabaEnFs = isAnyFullscreen();
-            const drawerEstabaAbierto = container.classList.contains("drawer-open");
             const payload = {{
               idx: discoIdx,
               frente_url: currentFrontRawUrl,
@@ -3102,49 +2974,23 @@ def render_caja_3d(
               zoom: Math.round(currentDist * 100) / 100,
               brillo: Math.round(brightnessMult * 100) / 100,
               giro_ini: spinning,
-              mantener_fs: estabaEnFs,
-              drawer_abierto: drawerEstabaAbierto,
             }};
-            fsStatusMsg.textContent = "Guardando en la ficha...";
-            const serializedPayload = JSON.stringify(payload);
+            fsStatusMsg.textContent = "Guardando en ficha...";
+            try {{
+              if (document.fullscreenElement) {{
+                await document.exitFullscreen();
+              }}
+            }} catch (_) {{}}
+            pseudoFs = false;
+            container.classList.remove("pseudo-fs", "is-fs", "drawer-open");
 
-            // 1. Vía nativa sin cerrar pantalla completa ni recargar toda la página
-            if (enviarGuardadoAStreamlit(serializedPayload, estabaEnFs)) {{
-              setTimeout(() => {{
-                isSavingFs = false;
-                btnSaveFs.disabled = false;
-              }}, 8000);
-              return;
-            }}
-
-            // 2. Respaldo por query_params si el puente DOM no estuviera disponible
-            let navigated = false;
-            const candidates = [window.top, window.parent, window];
-            for (const wCand of candidates) {{
-              if (!wCand) continue;
-              try {{
-                const hrefCand = wCand.location && wCand.location.href;
-                if (!hrefCand || hrefCand === "about:blank" || hrefCand.startsWith("about:")) continue;
-                const u = new URL(hrefCand);
-                u.searchParams.set("save_3d", serializedPayload);
-                wCand.location.assign(u.toString());
-                navigated = true;
-                break;
-              }} catch (_) {{}}
-            }}
-            if (!navigated) {{
-              try {{
-                const refUrl = document.referrer;
-                if (refUrl) {{
-                  const u = new URL(refUrl);
-                  u.searchParams.set("save_3d", serializedPayload);
-                  window.top.location.href = u.toString();
-                  navigated = true;
-                }}
-              }} catch (_) {{}}
-            }}
-            if (!navigated) {{
-              fsStatusMsg.textContent = "No se pudo sincronizar con la ficha.";
+            try {{
+              const targetWin = window.parent || window;
+              const u = new URL(targetWin.location.href);
+              u.searchParams.set("save_3d", JSON.stringify(payload));
+              targetWin.location.href = u.toString();
+            }} catch (_) {{
+              fsStatusMsg.textContent = "No se pudo sincronizar con la pestaña principal.";
             }}
           }});
 
@@ -3159,9 +3005,6 @@ def render_caja_3d(
           fsDrawerTab.addEventListener("click", () => toggleDrawer());
           btnCloseDrawer.addEventListener("click", () => toggleDrawer(false));
 
-          const startInFullscreen = {iniciar_fs_js};
-          const startDrawerOpen = {iniciar_drawer_js};
-          const widgetKeySuffix = {key_suffix_safe};
           let pseudoFs = false;
           function getEffectiveCameraZ(baseDist, wPx, hPx) {{
             const aspect = wPx / Math.max(hPx, 1);
@@ -3192,168 +3035,47 @@ def render_caja_3d(
             syncCameraDistance();
           }}
 
-          function isNativeFullscreen() {{
-            try {{
-              return Boolean(
-                document.fullscreenElement ||
-                document.webkitFullscreenElement ||
-                (window.parent && window.parent.document && (
-                  window.parent.document.fullscreenElement ||
-                  window.parent.document.webkitFullscreenElement
-                ))
-              );
-            }} catch (_) {{
-              return Boolean(document.fullscreenElement || document.webkitFullscreenElement);
-            }}
-          }}
-
-          async function requestRealFullscreen() {{
-            const targets = [];
-            try {{
-              if (window.frameElement && typeof window.frameElement.requestFullscreen === "function") {{
-                targets.push(window.frameElement);
-              }}
-            }} catch (_) {{}}
-            if (typeof container.requestFullscreen === "function") {{
-              targets.push(container);
-            }}
-            for (const el of targets) {{
-              try {{
-                const req = el.requestFullscreen || el.webkitRequestFullscreen;
-                if (typeof req === "function") {{
-                  const res = req.call(el);
-                  if (res && typeof res.then === "function") {{
-                    await res;
-                  }}
-                  if (isNativeFullscreen()) return true;
-                }}
-              }} catch (_) {{}}
-            }}
-            return isNativeFullscreen();
-          }}
-
-          async function exitRealFullscreen() {{
-            try {{
-              if (document.fullscreenElement && typeof document.exitFullscreen === "function") {{
-                await document.exitFullscreen();
-              }} else if (document.webkitFullscreenElement && typeof document.webkitExitFullscreen === "function") {{
-                await document.webkitExitFullscreen();
-              }} else if (window.parent && window.parent.document) {{
-                const pDoc = window.parent.document;
-                if (pDoc.fullscreenElement && typeof pDoc.exitFullscreen === "function") {{
-                  await pDoc.exitFullscreen();
-                }} else if (pDoc.webkitFullscreenElement && typeof pDoc.webkitExitFullscreen === "function") {{
-                  await pDoc.webkitExitFullscreen();
-                }}
-              }}
-            }} catch (_) {{}}
-          }}
-
-          function syncParentIframeFs(active) {{
-            try {{
-              const frame = window.frameElement;
-              if (!frame) return;
-              const pDoc = window.parent && window.parent.document;
-              const dialogBox = pDoc ? (pDoc.querySelector('[data-testid="stDialog"] [role="dialog"]') || pDoc.querySelector('[role="dialog"]')) : null;
-              if (active) {{
-                if (frame.dataset.origStyle === undefined) {{
-                  frame.dataset.origStyle = frame.getAttribute("style") || "";
-                }}
-                if (dialogBox && dialogBox.dataset.origFsTransform === undefined) {{
-                  dialogBox.dataset.origFsTransform = dialogBox.style.transform || "";
-                  dialogBox.style.transform = "none";
-                }}
-                frame.style.setProperty("position", "fixed", "important");
-                frame.style.setProperty("top", "0", "important");
-                frame.style.setProperty("left", "0", "important");
-                frame.style.setProperty("right", "0", "important");
-                frame.style.setProperty("bottom", "0", "important");
-                frame.style.setProperty("width", "100vw", "important");
-                frame.style.setProperty("height", "100vh", "important");
-                frame.style.setProperty("max-width", "100vw", "important");
-                frame.style.setProperty("max-height", "100vh", "important");
-                frame.style.setProperty("z-index", "2147483647", "important");
-                frame.style.setProperty("border", "none", "important");
-                frame.style.setProperty("margin", "0", "important");
-                frame.style.setProperty("background", "#0e1117", "important");
-              }} else {{
-                if (dialogBox && dialogBox.dataset.origFsTransform !== undefined) {{
-                  dialogBox.style.transform = dialogBox.dataset.origFsTransform;
-                  delete dialogBox.dataset.origFsTransform;
-                }}
-                if (frame.dataset.origStyle !== undefined) {{
-                  frame.setAttribute("style", frame.dataset.origStyle);
-                  delete frame.dataset.origStyle;
-                }} else {{
-                  frame.style.position = "";
-                  frame.style.top = "";
-                  frame.style.left = "";
-                  frame.style.right = "";
-                  frame.style.bottom = "";
-                  frame.style.width = "100%";
-                  frame.style.height = "280px";
-                  frame.style.zIndex = "";
-                }}
-              }}
-            }} catch (_) {{}}
-          }}
-
           function isAnyFullscreen() {{
-            return isNativeFullscreen() || pseudoFs;
+            return Boolean(
+              document.fullscreenElement ||
+              (window.parent && window.parent.document && window.parent.document.fullscreenElement) ||
+              pseudoFs
+            );
           }}
 
           function updateFsState() {{
-            const nativeFs = isNativeFullscreen();
-            const fsActive = nativeFs || pseudoFs;
+            const fsActive = isAnyFullscreen();
             btnFullscreen.textContent = fsActive ? "✕ Salir completa" : "⛶ Pantalla completa";
             container.classList.toggle("is-fs", fsActive);
-            container.classList.toggle("native-fs", nativeFs);
-            container.classList.toggle("pseudo-fs", pseudoFs);
-            syncParentIframeFs(pseudoFs);
             if (!fsActive) {{
               container.classList.remove("drawer-open");
               fsTabArrow.textContent = "◀";
             }}
             resizeRenderer();
-            requestAnimationFrame(resizeRenderer);
           }}
 
           btnFullscreen.addEventListener("click", async () => {{
-            if (isAnyFullscreen()) {{
-              pseudoFs = false;
-              if (isNativeFullscreen()) {{
-                await exitRealFullscreen();
+            try {{
+              if (document.fullscreenElement) {{
+                await document.exitFullscreen();
+              }} else if (container.requestFullscreen) {{
+                await container.requestFullscreen();
+              }} else {{
+                pseudoFs = !pseudoFs;
+                container.classList.toggle("pseudo-fs", pseudoFs);
               }}
-              updateFsState();
-              setTimeout(resizeRenderer, 60);
-              setTimeout(resizeRenderer, 250);
-              return;
-            }}
-
-            const enteredReal = await requestRealFullscreen();
-            pseudoFs = !enteredReal;
-            updateFsState();
-            setTimeout(resizeRenderer, 80);
-            setTimeout(resizeRenderer, 250);
-          }});
-
-          function onAnyFullscreenChange() {{
-            if (isNativeFullscreen()) {{
-              pseudoFs = false;
+            }} catch (_) {{
+              pseudoFs = !pseudoFs;
+              container.classList.toggle("pseudo-fs", pseudoFs);
             }}
             updateFsState();
             setTimeout(resizeRenderer, 60);
-            setTimeout(resizeRenderer, 250);
-          }}
+          }});
 
-          document.addEventListener("fullscreenchange", onAnyFullscreenChange);
-          document.addEventListener("webkitfullscreenchange", onAnyFullscreenChange);
-          try {{
-            if (window.parent && window.parent.document) {{
-              window.parent.document.addEventListener("fullscreenchange", onAnyFullscreenChange);
-              window.parent.document.addEventListener("webkitfullscreenchange", onAnyFullscreenChange);
-            }}
-          }} catch (_) {{}}
+          document.addEventListener("fullscreenchange", () => {{
+            updateFsState();
+            setTimeout(resizeRenderer, 60);
+          }});
 
           renderer.domElement.addEventListener("wheel", (e) => {{
             e.preventDefault();
@@ -3459,49 +3181,7 @@ def render_caja_3d(
             ev.stopPropagation();
             setSpin(!spinning);
           }}
-          function handleIframeNavAndEsc(ev) {{
-            if (ev.altKey || ev.ctrlKey || ev.metaKey) return;
-            const el = ev.target || document.activeElement;
-            if (el) {{
-              const tag = (el.tagName || "").toLowerCase();
-              if (tag === "input" || tag === "textarea" || tag === "select" || el.isContentEditable) {{
-                return;
-              }}
-            }}
-            if (ev.key === "Escape") {{
-              if (document.fullscreenElement) {{
-                document.exitFullscreen().catch(() => {{}});
-                return;
-              }}
-              if (pseudoFs) {{
-                pseudoFs = false;
-                container.classList.remove("pseudo-fs");
-                updateFsState();
-                return;
-              }}
-              try {{
-                if (window.parent && typeof window.parent.__fichaCloseDialog === "function") {{
-                  ev.preventDefault();
-                  ev.stopPropagation();
-                  window.parent.__fichaCloseDialog();
-                }}
-              }} catch (_) {{}}
-              return;
-            }}
-            if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") {{
-              if (isAnyFullscreen()) return;
-              try {{
-                if (window.parent && typeof window.parent.__fichaTriggerNav === "function") {{
-                  ev.preventDefault();
-                  ev.stopPropagation();
-                  window.parent.__fichaTriggerNav(ev.key === "ArrowLeft" ? -1 : 1);
-                }}
-              }} catch (_) {{}}
-            }}
-          }}
-
           window.addEventListener("keydown", handleSpaceToggle, true);
-          window.addEventListener("keydown", handleIframeNavAndEsc, true);
           try {{
             if (window.parent && window.parent !== window) {{
               if (window.parent.__caja3dSpaceHandler) {{
@@ -3513,25 +3193,6 @@ def render_caja_3d(
           }} catch (_) {{}}
 
           window.addEventListener("resize", resizeRenderer);
-
-          if (startInFullscreen && !widgetKeySuffix.startsWith("ed_")) {{
-            pseudoFs = true;
-            container.classList.add("pseudo-fs", "is-fs");
-            if (startDrawerOpen) {{
-              container.classList.add("drawer-open");
-              fsTabArrow.textContent = "▶";
-            }} else {{
-              container.classList.remove("drawer-open");
-              fsTabArrow.textContent = "◀";
-            }}
-            fsStatusMsg.textContent = "✅ Cambios guardados en la ficha.";
-            setTimeout(() => {{ fsStatusMsg.textContent = ""; }}, 2800);
-            updateFsState();
-            requestAnimationFrame(resizeRenderer);
-            setTimeout(resizeRenderer, 80);
-          }} else {{
-            syncParentIframeFs(false);
-          }}
 
           function animate() {{
             requestAnimationFrame(animate);
@@ -3589,7 +3250,7 @@ def mostrar_detalles(idx):
             st.markdown(
                 f"<div class='ficha-nav-counter' style='text-align:center;font-size:0.82rem;color:#9ca3af;line-height:1.25;'>"
                 f"Álbum <b>{pos_actual + 1}</b> de <b>{total_vis}</b>"
-                f"<span class='hide-mobile-hint'> · Usa <b>←</b> y <b>→</b> para navegar · <b>Esc</b> salir</span></div>",
+                f"<span class='hide-mobile-hint'> · Usa <b>←</b> y <b>→</b> para navegar</span></div>",
                 unsafe_allow_html=True,
             )
         with c_next:
@@ -3597,135 +3258,66 @@ def mostrar_detalles(idx):
                 st.session_state["reabrir_ficha_idx"] = idx_next
                 st.rerun()
 
-    components.html(
-        f"""
-        <script>
-        (function() {{
-            const win = window.parent || window;
-            const doc = win.document;
-            const currentIdx = {int(idx)};
-            const canNav = {"true" if total_vis > 1 else "false"};
-            let navLock = false;
+        components.html(
+            f"""
+            <script>
+            (function() {{
+                const win = window.parent || window;
+                const doc = win.document;
+                const currentIdx = {int(idx)};
 
-            function isTypingTarget(el) {{
-                if (!el) return false;
-                const tag = (el.tagName || "").toLowerCase();
-                if (tag === "input" || tag === "textarea" || tag === "select") return true;
-                if (el.isContentEditable) return true;
-                if (el.closest && el.closest('[data-baseweb="select"], [data-baseweb="popover"], [data-testid="stTextInput"], [data-testid="stTextArea"]')) {{
-                    return true;
+                function isTypingTarget(el) {{
+                    if (!el) return false;
+                    const tag = (el.tagName || "").toLowerCase();
+                    if (tag === "input" || tag === "textarea" || tag === "select") return true;
+                    if (el.isContentEditable) return true;
+                    if (el.closest && el.closest('[data-baseweb="select"], [data-testid="stTextInput"], [data-testid="stTextArea"]')) {{
+                        return true;
+                    }}
+                    return false;
                 }}
-                return false;
-            }}
 
-            function findDialog() {{
-                return doc.querySelector('[data-testid="stDialog"]') || doc.querySelector('[role="dialog"]');
-            }}
-
-            function triggerNav(delta) {{
-                if (!canNav || navLock) return;
-                const dialog = findDialog();
-                if (!dialog) return;
-                const labelMatch = delta < 0 ? "Anterior" : "Siguiente";
-                const btns = Array.from(dialog.querySelectorAll('button'));
-                const targetBtn = btns.find(b => (b.innerText || b.textContent || "").includes(labelMatch));
-                if (targetBtn && !targetBtn.disabled) {{
-                    navLock = true;
-                    targetBtn.click();
-                    setTimeout(() => {{ navLock = false; }}, 700);
-                    return;
-                }}
-                try {{
-                    navLock = true;
-                    const u = new URL(win.location.href);
-                    u.searchParams.set("nav_ficha", JSON.stringify({{ idx: currentIdx, delta: delta }}));
-                    win.location.assign(u.toString());
-                }} catch (_) {{
-                    navLock = false;
-                }}
-            }}
-
-            function closeDialog() {{
-                const dialog = findDialog();
-                if (!dialog) return;
-                if (doc.fullscreenElement) {{
-                    try {{ doc.exitFullscreen(); }} catch (_) {{}}
-                    return;
-                }}
-                const iframes = Array.from(dialog.querySelectorAll('iframe'));
-                for (const ifr of iframes) {{
+                function triggerNav(delta) {{
+                    const labelMatch = delta < 0 ? "Anterior" : "Siguiente";
+                    const dialog = doc.querySelector('[data-testid="stDialog"]');
+                    const scope = dialog || doc;
+                    const btns = Array.from(scope.querySelectorAll('button'));
+                    const targetBtn = btns.find(b => (b.innerText || b.textContent || "").includes(labelMatch));
+                    if (targetBtn) {{
+                        targetBtn.click();
+                        return;
+                    }}
                     try {{
-                        const idoc = ifr.contentDocument || (ifr.contentWindow && ifr.contentWindow.document);
-                        if (idoc) {{
-                            if (idoc.fullscreenElement) {{
-                                idoc.exitFullscreen();
-                                return;
-                            }}
-                            const pseudoWrap = idoc.getElementById("wrap");
-                            if (pseudoWrap && pseudoWrap.classList.contains("pseudo-fs")) {{
-                                const fsBtn = idoc.getElementById("btnFullscreen");
-                                if (fsBtn) fsBtn.click();
-                                return;
-                            }}
-                        }}
+                        const u = new URL(win.location.href);
+                        u.searchParams.set("nav_ficha", JSON.stringify({{ idx: currentIdx, delta: delta }}));
+                        win.location.href = u.toString();
                     }} catch (_) {{}}
                 }}
 
-                const closeBtn =
-                    dialog.querySelector('button[aria-label="Close"]') ||
-                    dialog.querySelector('button[aria-label="Cerrar"]') ||
-                    dialog.querySelector('[data-testid="stDialogCloseButton"] button') ||
-                    dialog.querySelector('[data-testid="stDialogCloseButton"]') ||
-                    Array.from(dialog.querySelectorAll('button')).find(b => {{
-                        const aria = (b.getAttribute("aria-label") || "").toLowerCase();
-                        const title = (b.getAttribute("title") || "").toLowerCase();
-                        return aria.includes("close") || aria.includes("cerrar") || title.includes("close") || title.includes("cerrar");
-                    }});
-                if (closeBtn) {{
-                    closeBtn.click();
+                if (win.__fichaKeyNavHandler) {{
+                    doc.removeEventListener("keydown", win.__fichaKeyNavHandler, true);
                 }}
-            }}
-
-            function handleKeyDown(ev) {{
-                if (ev.altKey || ev.ctrlKey || ev.metaKey) return;
-                const dialog = findDialog();
-                if (!dialog) return;
-
-                if (ev.key === "Escape") {{
-                    if (doc.querySelector('[data-baseweb="popover"]')) return;
-                    ev.preventDefault();
-                    ev.stopPropagation();
-                    closeDialog();
-                    return;
-                }}
-
-                if (isTypingTarget(doc.activeElement) || isTypingTarget(ev.target)) return;
-                if (ev.key === "ArrowLeft") {{
-                    ev.preventDefault();
-                    ev.stopPropagation();
-                    triggerNav(-1);
-                }} else if (ev.key === "ArrowRight") {{
-                    ev.preventDefault();
-                    ev.stopPropagation();
-                    triggerNav(1);
-                }}
-            }}
-
-            win.__fichaTriggerNav = triggerNav;
-            win.__fichaCloseDialog = closeDialog;
-
-            if (win.__fichaKeyNavHandler) {{
-                doc.removeEventListener("keydown", win.__fichaKeyNavHandler, true);
-                win.removeEventListener("keydown", win.__fichaKeyNavHandler, true);
-            }}
-            win.__fichaKeyNavHandler = handleKeyDown;
-            doc.addEventListener("keydown", handleKeyDown, true);
-            win.addEventListener("keydown", handleKeyDown, true);
-        }})();
-        </script>
-        """,
-        height=0,
-    )
+                win.__fichaKeyNavHandler = function(ev) {{
+                    if (ev.altKey || ev.ctrlKey || ev.metaKey) return;
+                    if (isTypingTarget(doc.activeElement) || isTypingTarget(ev.target)) return;
+                    const dialog = doc.querySelector('[data-testid="stDialog"]');
+                    if (!dialog) return;
+                    if (ev.key === "ArrowLeft") {{
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        triggerNav(-1);
+                    }} else if (ev.key === "ArrowRight") {{
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        triggerNav(1);
+                    }}
+                }};
+                doc.addEventListener("keydown", win.__fichaKeyNavHandler, true);
+            }})();
+            </script>
+            """,
+            height=0,
+        )
 
     tab_ficha, tab_editar = st.tabs(["📄 Ficha", "✏️ Editar / Eliminar"])
 
@@ -3751,10 +3343,7 @@ def mostrar_detalles(idx):
     frente_csv = str(disco.get("Portada_3D_Frente", "") or "").strip()
     atras_csv = str(disco.get("Portada_3D_Atras", "") or "").strip()
     lomo_on_csv = str(disco.get("Lomo_3D_Activo", "1") or "1").strip().lower() not in ("0", "false", "no")
-    lomo_pct_csv = _leer_float_col("Lomo_3D_Pct", 4.2)
-    if abs(lomo_pct_csv - 6.5) < 1e-6:
-        lomo_pct_csv = 4.2
-    lomo_pct_csv = min(10.0, max(0.0, lomo_pct_csv))
+    lomo_pct_csv = _leer_float_col("Lomo_3D_Pct", 4.3)
     vel_csv = _leer_float_col("Vel_3D", 1.0)
     ang_y_csv = _leer_float_col("Ang_Y_3D", -20.0)
     ang_x_csv = _leer_float_col("Ang_X_3D", 5.0)
@@ -3762,14 +3351,8 @@ def mostrar_detalles(idx):
     brillo_csv = _leer_float_col("Brillo_3D", 1.15)
     giro_ini_csv = str(disco.get("Giro_Ini_3D", "1") or "1").strip().lower() not in ("0", "false", "no")
 
-    prev_csv_frente = st.session_state.get(f"_last_csv_frente_{idx}")
     if key_3d_frente not in st.session_state:
         st.session_state[key_3d_frente] = frente_csv or portada_guardada
-    elif prev_csv_frente is not None and prev_csv_frente != frente_csv:
-        st.session_state[key_3d_frente] = frente_csv or portada_guardada
-    st.session_state[f"_last_csv_frente_{idx}"] = frente_csv
-
-    prev_csv_atras = st.session_state.get(f"_last_csv_atras_{idx}")
     if key_3d_atras not in st.session_state:
         if atras_csv == "__NONE__":
             atras_ini = ""
@@ -3783,9 +3366,6 @@ def mostrar_detalles(idx):
                 if len(fotos_primera) >= 2:
                     atras_ini = fotos_primera[1]["url"]
         st.session_state[key_3d_atras] = atras_ini
-    elif prev_csv_atras is not None and prev_csv_atras != atras_csv:
-        st.session_state[key_3d_atras] = "" if (not atras_csv or atras_csv == "__NONE__") else atras_csv
-    st.session_state[f"_last_csv_atras_{idx}"] = atras_csv
     if key_3d_lomo_on not in st.session_state:
         st.session_state[key_3d_lomo_on] = lomo_on_csv
     if key_3d_lomo_pct not in st.session_state:
@@ -3804,15 +3384,11 @@ def mostrar_detalles(idx):
         st.session_state[key_3d_giro_ini] = giro_ini_csv
 
     def _guardar_estado_3d():
-        val_frente = st.session_state.get(key_3d_frente, "")
-        df_col.loc[idx, "Portada_3D_Frente"] = val_frente
-        st.session_state[f"_last_csv_frente_{idx}"] = val_frente
+        df_col.loc[idx, "Portada_3D_Frente"] = st.session_state.get(key_3d_frente, "")
         val_atras = st.session_state.get(key_3d_atras, "")
-        val_atras_norm = val_atras if val_atras else "__NONE__"
-        df_col.loc[idx, "Portada_3D_Atras"] = val_atras_norm
-        st.session_state[f"_last_csv_atras_{idx}"] = val_atras_norm
+        df_col.loc[idx, "Portada_3D_Atras"] = val_atras if val_atras else "__NONE__"
         df_col.loc[idx, "Lomo_3D_Activo"] = "1" if st.session_state.get(key_3d_lomo_on, True) else "0"
-        df_col.loc[idx, "Lomo_3D_Pct"] = str(st.session_state.get(key_3d_lomo_pct, 4.2))
+        df_col.loc[idx, "Lomo_3D_Pct"] = str(st.session_state.get(key_3d_lomo_pct, 4.3))
         df_col.loc[idx, "Vel_3D"] = str(st.session_state.get(key_3d_vel, 1.0))
         df_col.loc[idx, "Ang_Y_3D"] = str(st.session_state.get(key_3d_ang_y, -20.0))
         df_col.loc[idx, "Ang_X_3D"] = str(st.session_state.get(key_3d_ang_x, 5.0))
@@ -3821,112 +3397,7 @@ def mostrar_detalles(idx):
         df_col.loc[idx, "Giro_Ini_3D"] = "1" if st.session_state.get(key_3d_giro_ini, True) else "0"
         guardar_csv(df_col, ARCHIVO_COLECCION)
 
-    # Puente oculto para recibir "Guardar en la ficha" desde pantalla completa 3D sin recargar toda la página
-    key_bridge_in = f"bridge_3d_in_{idx}"
-    key_bridge_btn = f"bridge_3d_btn_{idx}"
-    key_bridge_clear = f"_clear_bridge_3d_{idx}"
-    if st.session_state.pop(key_bridge_clear, False):
-        st.session_state[key_bridge_in] = ""
-
-    def _procesar_puente_3d(desde_callback=False):
-        raw_val = str(st.session_state.get(key_bridge_in, "") or "").strip()
-        if not raw_val:
-            return False
-        try:
-            payload_b = json.loads(raw_val)
-            mantener = bool(payload_b.get("mantener_fs", True))
-            if _aplicar_payload_3d(payload_b, mantener_fs=mantener):
-                if st.session_state.get("reabrir_ficha_idx") == idx:
-                    st.session_state.pop("reabrir_ficha_idx", None)
-                if desde_callback:
-                    st.session_state[key_bridge_in] = ""
-                else:
-                    st.session_state[key_bridge_clear] = True
-                return True
-        except Exception as e_b:
-            st.session_state["aviso_error"] = f"No se pudieron guardar los ajustes 3D: {e_b}"
-        return False
-
-    st.markdown(
-        f"""
-        <style>
-        div[data-testid="stTextInput"]:has(input[aria-label="save_3d_bridge_{idx}"]) {{
-            position: fixed !important;
-            left: -9999px !important;
-            top: 0 !important;
-            width: 1px !important;
-            height: 1px !important;
-            overflow: hidden !important;
-            opacity: 0 !important;
-            pointer-events: none !important;
-        }}
-        </style>
-        """,
-        unsafe_allow_html=True,
-    )
-    with st.container():
-        st.text_input(
-            f"save_3d_bridge_{idx}",
-            key=key_bridge_in,
-            label_visibility="collapsed",
-            on_change=_procesar_puente_3d,
-            kwargs={"desde_callback": True},
-        )
-        # Botón de respaldo (el visor ya no lo necesita: el guardado se procesa en on_change del campo de arriba)
-        if st.button(f"apply_save_3d_{idx}", key=key_bridge_btn):
-            if _procesar_puente_3d(desde_callback=False):
-                _refrescar_dialogo(idx)
-
-    components.html(
-        f"""
-        <script>
-        (function() {{
-            const doc = window.parent.document;
-            function hideBridge() {{
-                const inp = doc.querySelector('input[aria-label="save_3d_bridge_{idx}"]');
-                if (inp) {{
-                    const box = inp.closest('[data-testid="stTextInput"]');
-                    if (box) {{
-                        box.style.position = "fixed";
-                        box.style.left = "-9999px";
-                        box.style.top = "0";
-                        box.style.width = "1px";
-                        box.style.height = "1px";
-                        box.style.overflow = "hidden";
-                        box.style.opacity = "0";
-                        box.style.pointerEvents = "none";
-                    }}
-                }}
-                doc.querySelectorAll('button').forEach((b) => {{
-                    if ((b.innerText || b.textContent || "").trim() === "apply_save_3d_{idx}") {{
-                        const wrapBtn = b.closest('[data-testid="stButton"]');
-                        if (wrapBtn) {{
-                            wrapBtn.style.position = "fixed";
-                            wrapBtn.style.left = "-9999px";
-                            wrapBtn.style.top = "0";
-                            wrapBtn.style.width = "1px";
-                            wrapBtn.style.height = "1px";
-                            wrapBtn.style.overflow = "hidden";
-                            wrapBtn.style.opacity = "0";
-                            wrapBtn.style.pointerEvents = "none";
-                        }}
-                    }}
-                }});
-            }}
-            hideBridge();
-            setTimeout(hideBridge, 100);
-        }})();
-        </script>
-        """,
-        height=0,
-    )
-
-    mantener_fs_ahora = (st.session_state.pop("mantener_fs_idx", None) == idx)
-    mantener_drawer_ahora = bool(st.session_state.pop("mantener_drawer_idx", True))
-
     with tab_ficha:
-        if st.session_state.get("aviso_error"):
-            st.error(st.session_state.pop("aviso_error"))
         if st.session_state.get(key_3d_guardado):
             st.success(st.session_state.pop(key_3d_guardado))
 
@@ -3936,13 +3407,7 @@ def mostrar_detalles(idx):
             help="Más lento: consulta Discogs y descarga las imágenes de cada edición. "
                  "Apagado, solo se carga tu edición guardada y la ficha abre mucho más rápido.",
         )
-        ediciones_fs = construir_ediciones_galeria_3d(
-            disco,
-            portada_guardada,
-            solo_guardada=not cargar_todas,
-            frente_actual=st.session_state.get(key_3d_frente, ""),
-            reverso_actual=st.session_state.get(key_3d_atras, ""),
-        )
+        ediciones_fs = construir_ediciones_galeria_3d(disco, portada_guardada, solo_guardada=not cargar_todas)
         galeria_fs = []
         if ediciones_fs:
             for im_fs in ediciones_fs[0].get("imagenes", []):
@@ -3970,8 +3435,6 @@ def mostrar_detalles(idx):
                 reverso_orig_url=st.session_state[key_3d_atras],
                 galeria_imagenes=galeria_fs,
                 ediciones_galeria=ediciones_fs,
-                iniciar_fullscreen=mantener_fs_ahora,
-                iniciar_drawer=mantener_drawer_ahora,
             )
             if st.button("🎨 Cambiar a carátula digital", key=f"dig_fix_{idx}", use_container_width=True):
                 nueva_portada = buscar_portada_digital(disco["Artista"], disco["Álbum"], tamano=1000)
@@ -4184,8 +3647,8 @@ def mostrar_detalles(idx):
                     st.slider(
                         "Ancho de recorte por lomo (%)",
                         min_value=0.0,
-                        max_value=10.0,
-                        value=min(10.0, max(0.0, float(st.session_state[key_3d_lomo_pct]))),
+                        max_value=15.0,
+                        value=float(st.session_state[key_3d_lomo_pct]),
                         step=0.1,
                         key=key_3d_lomo_pct,
                         disabled=not st.session_state[key_3d_lomo_on],
@@ -4258,7 +3721,7 @@ def mostrar_detalles(idx):
                         st.session_state[key_3d_brillo] = 1.15
                         st.session_state[key_3d_giro_ini] = True
                         st.session_state[key_3d_lomo_on] = True
-                        st.session_state[key_3d_lomo_pct] = 4.2
+                        st.session_state[key_3d_lomo_pct] = 4.3
                         _guardar_estado_3d()
                         st.rerun()
 
@@ -4332,14 +3795,10 @@ def mostrar_detalles(idx):
                 if st.form_submit_button("💾 Guardar cambios"):
                     for col, valor in nuevos.items():
                         df_col.loc[idx, col] = a_numero(valor) if col in COLS_NUMERICAS else valor
-                    if nuevos.get("Portada"):
-                        df_col.loc[idx, "Portada_3D_Frente"] = nuevos["Portada"]
-                        st.session_state[key_3d_frente] = nuevos["Portada"]
                     guardar_csv(df_col, ARCHIVO_COLECCION)
                     st.session_state.pop(key_res_portada, None)
                     st.session_state.pop(key_ed_portada, None)
                     st.session_state[key_3d_guardado] = "Cambios guardados."
-                    _refrescar_dialogo(idx)
             st.markdown("**Zona de peligro**")
             confirmar = st.checkbox("Confirmar eliminación", key=f"conf_{idx}")
             if st.button("🗑️ Eliminar disco", key=f"del_{idx}", disabled=not confirmar):
