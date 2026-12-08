@@ -3132,6 +3132,17 @@ def render_caja_3d(
     components.html(html, height=280)
 
 
+def _refrescar_dialogo(idx):
+    """Vuelve a dibujar la ficha abierta. Los botones de foto guardan DESPUÉS de que la vista previa 3D ya se dibujó
+    en esa misma ejecución, así que sin esto la vista previa seguía mostrando la foto anterior (parecía que no se
+    había guardado) hasta la siguiente interacción."""
+    try:
+        st.rerun(scope="fragment")
+    except TypeError:  # Streamlit < 1.37 no tiene scope: se reabre la ficha tras un rerun completo
+        st.session_state["reabrir_ficha_idx"] = idx
+        st.rerun()
+
+
 @st.dialog("Ficha del disco", width="large")
 def mostrar_detalles(idx):
     import streamlit.components.v1 as components
@@ -3347,8 +3358,10 @@ def mostrar_detalles(idx):
                     df_col.loc[idx, "Portada"] = nueva_portada
                     df_col.loc[idx, "Portada_3D_Frente"] = nueva_portada
                     st.session_state[key_3d_frente] = nueva_portada
+                    st.session_state[f"ed_Portada_{idx}"] = nueva_portada
                     guardar_csv(df_col, ARCHIVO_COLECCION)
                     st.session_state[key_3d_guardado] = "Portada actualizada a carátula digital."
+                    _refrescar_dialogo(idx)
                 else:
                     st.warning("No se encontró carátula digital automática para este título.")
 
@@ -3502,6 +3515,7 @@ def mostrar_detalles(idx):
                                 ):
                                     st.session_state[key_3d_frente] = op["url"]
                                     _guardar_estado_3d()
+                                    _refrescar_dialogo(idx)
                                 if p_i < len(opciones_pool) - 1:
                                     st.divider()
 
@@ -3521,12 +3535,14 @@ def mostrar_detalles(idx):
                                 ):
                                     st.session_state[key_3d_atras] = op["url"]
                                     _guardar_estado_3d()
+                                    _refrescar_dialogo(idx)
                                 if p_i < len(opciones_pool) - 1:
                                     st.divider()
 
                     if st.button("🚫 Quitar imagen trasera", key=f"clr_b_3d_{idx}", use_container_width=True):
                         st.session_state[key_3d_atras] = ""
                         _guardar_estado_3d()
+                        _refrescar_dialogo(idx)
                 else:
                     st.info("No se encontraron imágenes adicionales en esta versión.")
 
@@ -3666,6 +3682,7 @@ def mostrar_detalles(idx):
                             st.session_state[key_ed_portada] = cand["url"]
                             st.session_state[key_3d_frente] = cand["url"]
                             st.session_state[key_3d_guardado] = f"Carátula actualizada ({cand['etiqueta']})."
+                            _refrescar_dialogo(idx)
 
         st.divider()
         with st.form(f"form_editar_{idx}"):
