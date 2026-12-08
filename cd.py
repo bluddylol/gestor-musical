@@ -4133,6 +4133,9 @@ def panel_resultados(resultados, clave, nota_wishlist):
                 pass
         st.session_state.pop(f"res_{clave}", None)
         st.session_state.pop(key_elegido, None)
+        if clave == "buscar":
+            st.session_state["abrir_buscador_col"] = False
+            st.session_state.pop("_last_q_buscar", None)
         st.rerun()
 
     if b2.button("✨ Guardar en Wishlist", key=f"gwish_{clave}"):
@@ -4149,44 +4152,63 @@ def panel_resultados(resultados, clave, nota_wishlist):
         st.rerun()
 
 
-def pagina_buscar():
-    st.header("Buscar una edición")
-    origen = st.session_state.get("wish_origen")
-    if origen:
-        c_ban, c_cancel = st.columns([4, 1], vertical_alignment="center")
-        c_ban.info(f"Buscando la edición que conseguiste de **{origen['artista']} — {origen['album']}**.")
-        if c_cancel.button("Cancelar", key="cancel_wish_origen", use_container_width=True):
-            st.session_state.pop("wish_origen", None)
-            st.rerun()
+def _cerrar_buscador_biblioteca():
+    st.session_state["abrir_buscador_col"] = False
+    st.session_state.pop("wish_origen", None)
+    st.session_state.pop("res_buscar", None)
+    st.session_state.pop("idx_elegido_buscar", None)
+    st.session_state.pop("_last_q_buscar", None)
 
-    with st.form("form_busqueda"):
-        consulta = st.text_input(
-            "Busca por artista, álbum, código de barras, N° de catálogo, año o país",
-            placeholder="Ej: 0724353448806, LP 73 55773285, Bad 1987 Japan CD...",
-            key="buscar_consulta",
-        )
-        enviar = st.form_submit_button("🔍 Buscar en Discogs")
 
-    if enviar or (consulta and consulta != st.session_state.get("_last_q_buscar", "")):
-        if enviar or consulta.strip():
-            st.session_state["_last_q_buscar"] = consulta
-        q = re.sub(r"\s+", " ", consulta).strip()
-        if not q:
-            st.warning("Escribe algo para buscar en Discogs.")
-        else:
-            try:
-                with st.spinner("Buscando en Discogs..."):
-                    resultados = buscar_discogs({"q": q})
-                st.session_state.pop("idx_elegido_buscar", None)
-                if resultados:
-                    st.session_state["res_buscar"] = resultados
-                else:
-                    st.session_state.pop("res_buscar", None)
-                    st.error("No se encontraron ediciones.")
-            except DiscogsError as e:
-                st.error(str(e))
+def render_buscador_biblioteca(permitir_cerrar=True):
+    with st.container(border=True):
+        c_sub, c_cerrar = st.columns([4.5, 1.1], vertical_alignment="center")
+        with c_sub:
+            st.markdown("### 🔍 Buscar y añadir edición (Discogs)")
+        with c_cerrar:
+            if permitir_cerrar and st.button("✕ Cerrar", key="cerrar_buscador_col", use_container_width=True):
+                _cerrar_buscador_biblioteca()
+                st.rerun()
 
-    panel_resultados(st.session_state.get("res_buscar"), "buscar", "Buscado vía Discogs")
+        origen = st.session_state.get("wish_origen")
+        if origen:
+            c_ban, c_cancel = st.columns([4, 1], vertical_alignment="center")
+            c_ban.info(f"Buscando la edición que conseguiste de **{origen['artista']} — {origen['album']}**.")
+            if c_cancel.button("Cancelar", key="cancel_wish_origen", use_container_width=True):
+                st.session_state.pop("wish_origen", None)
+                st.rerun()
+
+        with st.form("form_busqueda"):
+            c_in, c_btn = st.columns([4.2, 1.2], vertical_alignment="bottom")
+            with c_in:
+                consulta = st.text_input(
+                    "Busca por artista, álbum, código de barras, N° de catálogo, año o país",
+                    placeholder="Ej: 0724353448806, LP 73 55773285, Bad 1987 Japan CD...",
+                    key="buscar_consulta",
+                )
+            with c_btn:
+                enviar = st.form_submit_button("🔍 Buscar", use_container_width=True)
+
+        if enviar or (consulta and consulta != st.session_state.get("_last_q_buscar", "")):
+            if enviar or consulta.strip():
+                st.session_state["_last_q_buscar"] = consulta
+            q = re.sub(r"\s+", " ", consulta).strip()
+            if not q:
+                st.warning("Escribe algo para buscar en Discogs.")
+            else:
+                try:
+                    with st.spinner("Buscando en Discogs..."):
+                        resultados = buscar_discogs({"q": q})
+                    st.session_state.pop("idx_elegido_buscar", None)
+                    if resultados:
+                        st.session_state["res_buscar"] = resultados
+                    else:
+                        st.session_state.pop("res_buscar", None)
+                        st.error("No se encontraron ediciones.")
+                except DiscogsError as e:
+                    st.error(str(e))
+
+        panel_resultados(st.session_state.get("res_buscar"), "buscar", "Buscado vía Discogs")
 
 
 def _activar_clic_en_portadas():
@@ -4253,15 +4275,34 @@ def _activar_clic_en_portadas():
 
 
 def pagina_coleccion():
-    col_tit, col_vista = st.columns([3, 1], vertical_alignment="center")
+    buscador_activo = bool(
+        st.session_state.get("abrir_buscador_col")
+        or st.session_state.get("wish_origen")
+        or st.session_state.get("res_buscar")
+    )
+    col_tit, col_busq, col_vista = st.columns([2.7, 1.3, 0.9], vertical_alignment="center")
     with col_tit:
         st.header("Mi Estantería Virtual")
+    with col_busq:
+        etiqueta_busq = "✕ Cerrar buscador" if buscador_activo else "🔍 Buscar / Añadir"
+        if st.button(etiqueta_busq, key="btn_toggle_buscador_col", type="primary" if not buscador_activo else "secondary", use_container_width=True):
+            if buscador_activo:
+                _cerrar_buscador_biblioteca()
+            else:
+                st.session_state["abrir_buscador_col"] = True
+                st.session_state["toggle_vista_col"] = False
+            st.rerun()
     with col_vista:
         modo_tabla = st.toggle("Vista tabla", value=False, key="toggle_vista_col")
 
     if df_col.empty:
-        st.info("Aún no tienes discos. Búscalos en la pestaña 🔍 Buscar.")
+        st.info("Aún no tienes discos en tu biblioteca. Busca una edición abajo para añadir tu primero.")
+        render_buscador_biblioteca(permitir_cerrar=False)
         return
+
+    if buscador_activo and not modo_tabla:
+        render_buscador_biblioteca(permitir_cerrar=True)
+
     if modo_tabla:
         st.warning("⚠️ Estás editando el archivo completo; los filtros no aplican en este modo.")
         editado = st.data_editor(df_col, num_rows="dynamic", use_container_width=True)
@@ -4345,7 +4386,9 @@ def buscar_albumes_artista_wishlist(artista_query):
 def _ir_a_buscar_desde_wish(artista, album, formato):
     st.session_state["buscar_consulta"] = " ".join(str(x) for x in (artista, album, formato) if str(x).strip())
     st.session_state["_last_q_buscar"] = ""
-    st.session_state["nav_pagina"] = "🔍 Buscar"
+    st.session_state["nav_pagina"] = "💿 Mi Colección"
+    st.session_state["abrir_buscador_col"] = True
+    st.session_state["toggle_vista_col"] = False
     st.session_state["wish_origen"] = {"artista": artista, "album": album}
     st.session_state.pop("res_buscar", None)
     st.session_state.pop("idx_elegido_buscar", None)
@@ -4591,10 +4634,12 @@ def pagina_detective():
 
             q_sugerida = st.session_state.get("detective_query_dc", "")
             if q_sugerida:
-                if st.button("➡️ Abrir esta búsqueda en la pestaña Buscar", key="detective_ir_buscar"):
+                if st.button("➡️ Abrir esta búsqueda en Mi Colección", key="detective_ir_buscar"):
                     st.session_state["buscar_consulta"] = q_sugerida
                     st.session_state["_last_q_buscar"] = ""
-                    st.session_state["nav_pagina"] = "🔍 Buscar"
+                    st.session_state["nav_pagina"] = "💿 Mi Colección"
+                    st.session_state["abrir_buscador_col"] = True
+                    st.session_state["toggle_vista_col"] = False
                     st.rerun()
 
     res_det = st.session_state.get("res_detective")
@@ -4604,7 +4649,6 @@ def pagina_detective():
 
 PAGINAS = {
     "💿 Mi Colección": pagina_coleccion,
-    "🔍 Buscar": pagina_buscar,
     "✨ Wishlist": pagina_wishlist,
     "🕵️ Detective IA": pagina_detective,
     "📊 Estadísticas": pagina_estadisticas,
