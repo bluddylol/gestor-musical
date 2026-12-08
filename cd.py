@@ -2868,24 +2868,51 @@ def render_caja_3d(
             }}
           }}
 
+          function persistFsState() {{
+            if (discoIdx < 0) return;
+            try {{
+              const stateObj = {{
+                idx: discoIdx,
+                drawerOpen: container.classList.contains("drawer-open"),
+                pseudoFs: Boolean(pseudoFs),
+                wasNativeFs: Boolean(document.fullscreenElement || (window.parent && window.parent.document && window.parent.document.fullscreenElement)),
+                frenteUrl: currentFrontRawUrl,
+                atrasUrl: currentBackRawUrl,
+                lomoOn: useSpineFromBack,
+                lomoPct: Math.round(spineFracCfg * 1000) / 10,
+                vel: Math.round(spinSpeedMult * 10) / 10,
+                angY: Math.round((initYaw * 180) / Math.PI),
+                angX: Math.round((initPitch * 180) / Math.PI),
+                zoom: Math.round(currentDist * 100) / 100,
+                brillo: Math.round(brightnessMult * 100) / 100,
+                giroIni: spinning,
+                selectedEditionIdx: selectedEditionIdx,
+              }};
+              (window.parent || window).sessionStorage.setItem("cd3d_fs_state_" + discoIdx, JSON.stringify(stateObj));
+            }} catch (_) {{}}
+          }}
+
           if (btnLoadAllEdFs) {{
-            btnLoadAllEdFs.addEventListener("click", async () => {{
+            btnLoadAllEdFs.addEventListener("click", () => {{
               if (discoIdx < 0) return;
               btnLoadAllEdFs.disabled = true;
               btnLoadAllEdFs.textContent = "⏳ Cargando otras ediciones...";
               fsStatusMsg.textContent = "Consultando Discogs y descargando imágenes...";
-              try {{
-                if (document.fullscreenElement) {{
-                  await document.exitFullscreen();
-                }}
-              }} catch (_) {{}}
-              pseudoFs = false;
-              container.classList.remove("pseudo-fs", "is-fs", "drawer-open");
+              persistFsState();
               try {{
                 const targetWin = window.parent || window;
                 const u = new URL(targetWin.location.href);
                 u.searchParams.set("load_editions_3d", JSON.stringify({{ idx: discoIdx }}));
-                targetWin.location.href = u.toString();
+                targetWin.history.replaceState({{}}, "", u.toString());
+                // Disparamos un evento/mensaje o re-sincronización sin perder fullscreen si el navegador lo permite,
+                // y si Streamlit requiere rerun, conservamos pseudoFs / fullscreen en el re-montaje.
+                targetWin.dispatchEvent(new PopStateEvent("popstate"));
+              }} catch (_) {{}}
+              try {{
+                const targetWin = window.parent || window;
+                const u = new URL(targetWin.location.href);
+                u.searchParams.set("load_editions_3d", JSON.stringify({{ idx: discoIdx }}));
+                targetWin.location.replace(u.toString());
               }} catch (_) {{
                 btnLoadAllEdFs.disabled = false;
                 btnLoadAllEdFs.textContent = "🌐 Cargar otras ediciones de Discogs";
@@ -3067,6 +3094,7 @@ def render_caja_3d(
               : !container.classList.contains("drawer-open");
             container.classList.toggle("drawer-open", next);
             fsTabArrow.textContent = next ? "▶" : "◀";
+            persistFsState();
           }}
 
           fsDrawerTab.addEventListener("click", () => toggleDrawer());
@@ -3261,13 +3289,63 @@ def render_caja_3d(
 
           window.addEventListener("resize", resizeRenderer);
 
-          if (autoOpenFs) {{
-            setTimeout(() => {{
-              pseudoFs = true;
-              container.classList.add("pseudo-fs");
+          let restoredState = null;
+          if (discoIdx >= 0) {{
+            try {{
+              const rawSt = (window.parent || window).sessionStorage.getItem("cd3d_fs_state_" + discoIdx);
+              if (rawSt) {{
+                restoredState = JSON.parse(rawSt);
+                (window.parent || window).sessionStorage.removeItem("cd3d_fs_state_" + discoIdx);
+              }}
+            }} catch (_) {{}}
+          }}
+
+          if (restoredState) {{
+            if (typeof restoredState.lomoOn === "boolean") useSpineFromBack = restoredState.lomoOn;
+            if (typeof restoredState.lomoPct === "number") spineFracCfg = restoredState.lomoPct / 100.0;
+            if (typeof restoredState.vel === "number") spinSpeedMult = restoredState.vel;
+            if (typeof restoredState.angY === "number") {{
+              initYaw = (restoredState.angY * Math.PI) / 180.0;
+              caseGroup.rotation.y = initYaw;
+            }}
+            if (typeof restoredState.angX === "number") {{
+              initPitch = Math.max(-0.85, Math.min(0.85, (restoredState.angX * Math.PI) / 180.0));
+              caseGroup.rotation.x = initPitch;
+            }}
+            if (typeof restoredState.zoom === "number") currentDist = restoredState.zoom;
+            if (typeof restoredState.brillo === "number") applyBrightness(restoredState.brillo);
+            if (typeof restoredState.giroIni === "boolean") spinning = restoredState.giroIni;
+            if (typeof restoredState.selectedEditionIdx === "number" && restoredState.selectedEditionIdx < galleryEditions.length) {{
+              selectedEditionIdx = restoredState.selectedEditionIdx;
+            }}
+            applyBackAndSpineMapping();
+            syncDrawerControlsFromState();
+            initEditionSelector();
+            renderGalleryCards();
+          }}
+
+          if (autoOpenFs || restoredState) {{
+            const shouldOpenDrawer = restoredState ? Boolean(restoredState.drawerOpen) : true;
+            const shouldPseudoFs = restoredState ? Boolean(restoredState.pseudoFs || restoredState.wasNativeFs) : true;
+            setTimeout(async () => {{
+              if (shouldPseudoFs) {{
+                pseudoFs = true;
+                container.classList.add("pseudo-fs");
+              }}
               updateFsState();
-              toggleDrawer(true);
+              if (shouldOpenDrawer) {{
+                toggleDrawer(true);
+              }}
               setTimeout(resizeRenderer, 60);
+              if (restoredState && restoredState.wasNativeFs && !document.fullscreenElement && container.requestFullscreen) {{
+                try {{
+                  await container.requestFullscreen();
+                  updateFsState();
+                  setTimeout(resizeRenderer, 60);
+                }} catch (_) {{
+                  // Si el navegador bloquea requestFullscreen automático sin gesto directo, pseudo-fs ya cubre toda la pantalla
+                }}
+              }}
             }}, 80);
           }}
 
