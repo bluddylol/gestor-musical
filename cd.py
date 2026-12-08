@@ -2020,7 +2020,7 @@ def render_caja_3d(
               </div>
               <label class="chk-row">
                 <input type="checkbox" id="chkLomoOn" />
-                <span>Extraer lomos de la trasera</span>
+                <span>Extraer lomos (trasera e interior)</span>
               </label>
               <div class="ctrl-row">
                 <div class="ctrl-label">
@@ -2272,7 +2272,7 @@ def render_caja_3d(
           boxMesh.renderOrder = 2;
           caseGroup.add(boxMesh);
 
-          // Capa interior (booklet / bandeja / disco) visible al girar o a través de los bordes translúcidos
+          // Capa interior (reverso del inlay trasero: bandeja + ambos lomos interiores)
           const interiorMat = new THREE.MeshStandardMaterial({{
             color: 0x334155,
             roughness: 0.45,
@@ -2280,12 +2280,38 @@ def render_caja_3d(
             side: THREE.DoubleSide,
           }});
           const intDepth = Math.max(0.006, d * 0.03);
-          const interiorGeom = new THREE.BoxGeometry(w * 0.96, h * 0.96, intDepth);
+          const interiorGeom = new THREE.BoxGeometry(w * 0.996, h * 0.992, intDepth);
           const interiorMesh = new THREE.Mesh(interiorGeom, interiorMat);
           interiorMesh.position.set(0, 0, -d * 0.5 + intDepth * 0.5 + 0.002);
           interiorMesh.renderOrder = 1;
           interiorMesh.visible = false;
           caseGroup.add(interiorMesh);
+
+          const intSpineThickness = Math.max(0.004, w * 0.004);
+          const intSpineRightMat = new THREE.MeshStandardMaterial({{
+            color: 0xffffff,
+            roughness: 0.45,
+            metalness: 0.05,
+            side: THREE.DoubleSide,
+          }});
+          const intSpineLeftMat = new THREE.MeshStandardMaterial({{
+            color: 0xffffff,
+            roughness: 0.45,
+            metalness: 0.05,
+            side: THREE.DoubleSide,
+          }});
+          const intSpineGeom = new THREE.BoxGeometry(intSpineThickness, h * 0.992, d * 0.96);
+          const intSpineRightMesh = new THREE.Mesh(intSpineGeom, intSpineRightMat);
+          intSpineRightMesh.position.set(w * 0.5 - intSpineThickness * 0.5 - 0.002, 0, 0);
+          intSpineRightMesh.renderOrder = 1;
+          intSpineRightMesh.visible = false;
+          caseGroup.add(intSpineRightMesh);
+
+          const intSpineLeftMesh = new THREE.Mesh(intSpineGeom, intSpineLeftMat);
+          intSpineLeftMesh.position.set(-w * 0.5 + intSpineThickness * 0.5 + 0.002, 0, 0);
+          intSpineLeftMesh.renderOrder = 1;
+          intSpineLeftMesh.visible = false;
+          caseGroup.add(intSpineLeftMesh);
 
           let shellMesh = null;
           if (!isCardboard) {{
@@ -2493,12 +2519,69 @@ def render_caja_3d(
             );
           }}
 
-          function loadInteriorTexture(srcUrl) {{
-            if (!srcUrl) {{
-              currentInteriorTex = null;
+          function applyInteriorMapping() {{
+            if (!currentInteriorTex) {{
               interiorMesh.visible = false;
               interiorMat.map = null;
               interiorMat.needsUpdate = true;
+              intSpineRightMesh.visible = false;
+              intSpineRightMat.map = null;
+              intSpineRightMat.needsUpdate = true;
+              intSpineLeftMesh.visible = false;
+              intSpineLeftMat.map = null;
+              intSpineLeftMat.needsUpdate = true;
+              return;
+            }}
+            const intTex = currentInteriorTex.clone();
+            intTex.anisotropy = maxAniso;
+            intTex.colorSpace = THREE.SRGBColorSpace;
+            intTex.needsUpdate = true;
+            if (useSpineFromBack && spineFracCfg > 0.0) {{
+              const f = Math.max(0.0, Math.min(0.22, spineFracCfg));
+              intTex.repeat.set(1 - 2 * f, 1);
+              intTex.offset.set(f, 0);
+
+              // Al dar vuelta el papel del inlay, el borde derecho de la imagen interior
+              // queda en el lomo izquierdo (desde el frente) y el izquierdo en el lomo derecho
+              const intSpineForRightSide = currentInteriorTex.clone();
+              intSpineForRightSide.anisotropy = maxAniso;
+              intSpineForRightSide.colorSpace = THREE.SRGBColorSpace;
+              intSpineForRightSide.needsUpdate = true;
+              intSpineForRightSide.repeat.set(f, 1);
+              intSpineForRightSide.offset.set(1 - f, 0);
+              intSpineRightMat.map = intSpineForRightSide;
+              intSpineRightMat.needsUpdate = true;
+              intSpineRightMesh.visible = true;
+
+              const intSpineForLeftSide = currentInteriorTex.clone();
+              intSpineForLeftSide.anisotropy = maxAniso;
+              intSpineForLeftSide.colorSpace = THREE.SRGBColorSpace;
+              intSpineForLeftSide.needsUpdate = true;
+              intSpineForLeftSide.repeat.set(f, 1);
+              intSpineForLeftSide.offset.set(0, 0);
+              intSpineLeftMat.map = intSpineForLeftSide;
+              intSpineLeftMat.needsUpdate = true;
+              intSpineLeftMesh.visible = true;
+            }} else {{
+              intTex.repeat.set(1, 1);
+              intTex.offset.set(0, 0);
+              intSpineRightMesh.visible = false;
+              intSpineRightMat.map = null;
+              intSpineRightMat.needsUpdate = true;
+              intSpineLeftMesh.visible = false;
+              intSpineLeftMat.map = null;
+              intSpineLeftMat.needsUpdate = true;
+            }}
+            interiorMat.map = intTex;
+            interiorMat.color.setHex(0xffffff);
+            interiorMat.needsUpdate = true;
+            interiorMesh.visible = true;
+          }}
+
+          function loadInteriorTexture(srcUrl) {{
+            if (!srcUrl) {{
+              currentInteriorTex = null;
+              applyInteriorMapping();
               return;
             }}
             texLoader.load(
@@ -2508,10 +2591,7 @@ def render_caja_3d(
                 tex.colorSpace = THREE.SRGBColorSpace;
                 tex.needsUpdate = true;
                 currentInteriorTex = tex;
-                interiorMat.map = tex;
-                interiorMat.color.setHex(0xffffff);
-                interiorMat.needsUpdate = true;
-                interiorMesh.visible = true;
+                applyInteriorMapping();
               }},
               undefined,
               () => {{}}
@@ -2796,6 +2876,7 @@ def render_caja_3d(
             useSpineFromBack = chkLomoOn.checked;
             rngLomoPct.disabled = !useSpineFromBack;
             applyBackAndSpineMapping();
+            applyInteriorMapping();
           }});
 
           rngLomoPct.addEventListener("input", () => {{
@@ -2803,6 +2884,7 @@ def render_caja_3d(
             spineFracCfg = pct / 100.0;
             valLomoPct.textContent = `${{pct.toFixed(1)}}%`;
             applyBackAndSpineMapping();
+            applyInteriorMapping();
           }});
 
           chkGiroIni.addEventListener("change", () => setSpin(chkGiroIni.checked));
@@ -2848,6 +2930,7 @@ def render_caja_3d(
             setSpin(true);
             composeFrontTexture(currentFrontSourceImg);
             applyBackAndSpineMapping();
+            applyInteriorMapping();
             syncDrawerControlsFromState();
             fsStatusMsg.textContent = "Valores restablecidos.";
             setTimeout(() => {{ fsStatusMsg.textContent = ""; }}, 2200);
@@ -3672,7 +3755,7 @@ def mostrar_detalles(idx):
 
                     st.markdown("**📐 Bordes translúcidos y lomos laterales**")
                     st.slider("Opacidad de bordes translúcidos", min_value=0.08, max_value=0.95, value=float(st.session_state[key_3d_borde_op]), step=0.02, key=key_3d_borde_op, on_change=_guardar_estado_3d)
-                    st.checkbox("Extraer lomos desde los bordes de la imagen trasera", value=st.session_state[key_3d_lomo_on], key=key_3d_lomo_on, on_change=_guardar_estado_3d)
+                    st.checkbox("Extraer lomos desde los bordes de la imagen trasera e interior", value=st.session_state[key_3d_lomo_on], key=key_3d_lomo_on, on_change=_guardar_estado_3d)
                     st.slider("Ancho de recorte por lomo (%)", min_value=0.0, max_value=15.0, value=float(st.session_state[key_3d_lomo_pct]), step=0.1, key=key_3d_lomo_pct, disabled=not st.session_state[key_3d_lomo_on], on_change=_guardar_estado_3d)
                     st.markdown("**🎬 Movimiento, ángulo y cámara**")
                     st.checkbox("Iniciar con rotación automática activa", value=st.session_state[key_3d_giro_ini], key=key_3d_giro_ini, on_change=_guardar_estado_3d)
