@@ -1,4 +1,5 @@
 import glob
+import hashlib
 import json
 import os
 import re
@@ -749,7 +750,7 @@ def discogs_get(ruta, params=None):
     return r.json()
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@st.cache_data(ttl=21600, persist="disk", show_spinner=False)  # 6 h; el botón «Actualizar precios» sigue consultando en vivo
 def obtener_release(release_id):
     return discogs_get(f"/releases/{release_id}")
 
@@ -1650,22 +1651,76 @@ def _cache_imagenes_b64():
     return {}
 
 
+CARPETA_IMAGENES = "cache_imagenes"
+MAX_BYTES_CACHE_IMAGENES = 600 * 1024 * 1024  # tope del caché en disco (se borra lo más antiguo)
+
+
+def _ruta_img_cache(url):
+    return os.path.join(CARPETA_IMAGENES, hashlib.sha1(url.encode("utf-8")).hexdigest())
+
+
+def _leer_img_disco(url):
+    """(bytes originales, content-type) si la imagen ya está guardada en disco; si no, None."""
+    ruta = _ruta_img_cache(url)
+    try:
+        with open(ruta, "rb") as f:
+            contenido = f.read()
+        with open(ruta + ".ct", "r", encoding="utf-8") as f:
+            ctype = f.read().strip()
+        if contenido and ctype.startswith("image/"):
+            return contenido, ctype
+    except OSError:
+        pass
+    return None
+
+
+def _guardar_img_disco(url, contenido, ctype):
+    """Guarda la imagen ORIGINAL (sin recomprimir) para no volver a descargarla. Un fallo aquí nunca rompe nada."""
+    try:
+        os.makedirs(CARPETA_IMAGENES, exist_ok=True)
+        ruta = _ruta_img_cache(url)
+        with open(ruta + ".tmp", "wb") as f:
+            f.write(contenido)
+        os.replace(ruta + ".tmp", ruta)
+        with open(ruta + ".ct", "w", encoding="utf-8") as f:
+            f.write(ctype)
+        archivos = [e for e in os.scandir(CARPETA_IMAGENES) if not e.name.endswith((".ct", ".tmp"))]
+        total = sum(e.stat().st_size for e in archivos)
+        if total > MAX_BYTES_CACHE_IMAGENES:
+            for e in sorted(archivos, key=lambda e: e.stat().st_mtime):
+                for sufijo in ("", ".ct"):
+                    try:
+                        os.remove(e.path + sufijo)
+                    except OSError:
+                        pass
+                total -= e.stat().st_size
+                if total <= MAX_BYTES_CACHE_IMAGENES * 0.8:
+                    break
+    except OSError:
+        pass
+
+
 def _descargar_data_uri(url, cache):
     """Descarga la imagen ORIGINAL y la devuelve como data URI (evita bloqueos CORS en WebGL). Apta para hilos."""
     import base64
     if url in cache:
         return cache[url]
-    headers = {"User-Agent": "GestorColeccion/5.0", "Referer": "https://www.discogs.com/"}
-    try:
-        r = requests.get(url, headers=headers, timeout=10)
-    except requests.RequestException:
-        return ""
-    if r.status_code != 200 or not r.content:
-        return ""
-    contenido = r.content
-    ctype = r.headers.get("Content-Type", "image/jpeg").split(";")[0].strip()
-    if not ctype.startswith("image/"):
-        ctype = "image/jpeg"
+    guardada = _leer_img_disco(url)
+    if guardada:
+        contenido, ctype = guardada
+    else:
+        headers = {"User-Agent": "GestorColeccion/5.0", "Referer": "https://www.discogs.com/"}
+        try:
+            r = requests.get(url, headers=headers, timeout=10)
+        except requests.RequestException:
+            return ""
+        if r.status_code != 200 or not r.content:
+            return ""
+        contenido = r.content
+        ctype = r.headers.get("Content-Type", "image/jpeg").split(";")[0].strip()
+        if not ctype.startswith("image/"):
+            ctype = "image/jpeg"
+        _guardar_img_disco(url, contenido, ctype)
     reducida = _reducir_imagen(contenido)
     if reducida:
         contenido, ctype = reducida, "image/jpeg"
@@ -1696,7 +1751,7 @@ def precargar_imagenes(urls, max_workers=6):
         list(pool.map(lambda u: _descargar_data_uri(u, cache), pendientes))
 
 
-@st.cache_data(ttl=86400, show_spinner=False)
+@st.cache_data(ttl=86400, persist="disk", show_spinner=False)
 def buscar_versiones_cd_discogs(artista, album, discogs_id=""):
     """Devuelve lista de versiones en CD de Discogs (Master + ediciones CD) con id y etiqueta."""
     versiones = []
@@ -1753,7 +1808,7 @@ def buscar_versiones_cd_discogs(artista, album, discogs_id=""):
     return versiones
 
 
-@st.cache_data(ttl=86400, show_spinner=False)
+@st.cache_data(ttl=86400, persist="disk", show_spinner=False)
 def obtener_imagenes_release_discogs(release_id):
     """Obtiene todas las imágenes de una edición específica de Discogs con su índice y dimensiones."""
     rid = str(release_id or "").strip()
@@ -1778,17 +1833,24 @@ def obtener_imagenes_release_discogs(release_id):
     return salida
 
 
-def construir_ediciones_galeria_3d(disco, portada_guardada):
+def construir_ediciones_galeria_3d(disco, portada_guardada, solo_guardada=False):
     """Construye las ediciones disponibles (con sus imágenes convertidas a data_uri) para el selector en pantalla completa 3D."""
     ediciones = []
     d_id_guardado = str(disco.get("Discogs_ID", "") or "").strip()
-    versiones = buscar_versiones_cd_discogs(
-        artista=disco.get("Artista", ""),
-        album=disco.get("Álbum", ""),
-        discogs_id=d_id_guardado,
-    )
+    if solo_guardada:
+        # Rápido: solo tu edición guardada (1 consulta). No se buscan las demás versiones en Discogs.
+        versiones = [{"id": d_id_guardado, "etiqueta": "⭐ Tu edición guardada"}] if d_id_guardado else []
+    else:
+        versiones = buscar_versiones_cd_discogs(
+            artista=disco.get("Artista", ""),
+            album=disco.get("Álbum", ""),
+            discogs_id=d_id_guardado,
+        )
+        if len(versiones) > 1:  # las fichas de cada edición se consultan en paralelo
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                list(pool.map(lambda v: obtener_imagenes_release_discogs(v["id"]), versiones))
 
-    # Todas las imágenes se descargan en paralelo antes de armar la galería (la primera apertura es mucho más rápida)
+    # Todas las imágenes se descargan en paralelo antes de armar la galería
     urls_previas = [portada_guardada] if portada_guardada else []
     for ver in versiones:
         urls_previas += [im.get("url", "") for im in obtener_imagenes_release_discogs(ver["id"])]
@@ -3323,7 +3385,13 @@ def mostrar_detalles(idx):
         if st.session_state.get(key_3d_guardado):
             st.success(st.session_state.pop(key_3d_guardado))
 
-        ediciones_fs = construir_ediciones_galeria_3d(disco, portada_guardada)
+        cargar_todas = st.toggle(
+            "🌐 Cargar todas las ediciones de Discogs en pantalla completa",
+            key=f"todas_ed_{idx}",
+            help="Más lento: consulta Discogs y descarga las imágenes de cada edición. "
+                 "Apagado, solo se carga tu edición guardada y la ficha abre mucho más rápido.",
+        )
+        ediciones_fs = construir_ediciones_galeria_3d(disco, portada_guardada, solo_guardada=not cargar_todas)
         galeria_fs = []
         if ediciones_fs:
             for im_fs in ediciones_fs[0].get("imagenes", []):
@@ -3437,283 +3505,290 @@ def mostrar_detalles(idx):
                        "canciones, códigos de matriz y precio.")
 
     with tab_editar:
-        st.markdown("#### 🎛️ Modelo 3D: portada, trasera y lomos")
-        with st.container(border=True):
-            col_3d_prev, col_3d_ctrl = st.columns([1.3, 1.7])
+        if not st.toggle(
+            "🎛️ Abrir editor (modelo 3D, datos y búsqueda de carátulas)",
+            key=f"abrir_editor_{idx}",
+            help="Se carga bajo demanda para que la ficha abra más rápido.",
+        ):
+            st.caption("El editor se carga bajo demanda para que la ficha abra rápido. Actívalo para editar.")
+        else:
+            st.markdown("#### 🎛️ Modelo 3D: portada, trasera y lomos")
+            with st.container(border=True):
+                col_3d_prev, col_3d_ctrl = st.columns([1.3, 1.7])
 
-            with col_3d_prev:
-                render_caja_3d(
-                    titulo_album=disco.get("Álbum", ""),
-                    artista=disco.get("Artista", ""),
-                    formato=disco.get("Formato", ""),
-                    portada_url=descargar_imagen_data_uri(st.session_state[key_3d_frente]),
-                    reverso_url=descargar_imagen_data_uri(st.session_state[key_3d_atras]),
-                    spine_frac=float(st.session_state[key_3d_lomo_pct]) / 100.0,
-                    usar_lomos_reverso=bool(st.session_state[key_3d_lomo_on]),
-                    vel_giro=float(st.session_state[key_3d_vel]),
-                    ang_y_deg=float(st.session_state[key_3d_ang_y]),
-                    ang_x_deg=float(st.session_state[key_3d_ang_x]),
-                    cam_dist=float(st.session_state[key_3d_zoom]),
-                    brillo=float(st.session_state[key_3d_brillo]),
-                    giro_inicial=bool(st.session_state[key_3d_giro_ini]),
-                    key_suffix=f"ed_{idx}",
-                    disco_idx=idx,
-                    portada_orig_url=st.session_state[key_3d_frente],
-                    reverso_orig_url=st.session_state[key_3d_atras],
-                    galeria_imagenes=galeria_fs,
-                    ediciones_galeria=ediciones_fs,
-                )
-
-            with col_3d_ctrl:
-                versiones_cd = buscar_versiones_cd_discogs(
-                    artista=disco.get("Artista", ""),
-                    album=disco.get("Álbum", ""),
-                    discogs_id=disco.get("Discogs_ID", ""),
-                )
-                imagenes_ver = []
-                if versiones_cd:
-                    idx_ver_sel = st.selectbox(
-                        "💿 Versión en CD (Discogs)",
-                        range(len(versiones_cd)),
-                        format_func=lambda k: versiones_cd[k]["etiqueta"],
-                        key=f"ver_cd_3d_{idx}",
+                with col_3d_prev:
+                    render_caja_3d(
+                        titulo_album=disco.get("Álbum", ""),
+                        artista=disco.get("Artista", ""),
+                        formato=disco.get("Formato", ""),
+                        portada_url=descargar_imagen_data_uri(st.session_state[key_3d_frente]),
+                        reverso_url=descargar_imagen_data_uri(st.session_state[key_3d_atras]),
+                        spine_frac=float(st.session_state[key_3d_lomo_pct]) / 100.0,
+                        usar_lomos_reverso=bool(st.session_state[key_3d_lomo_on]),
+                        vel_giro=float(st.session_state[key_3d_vel]),
+                        ang_y_deg=float(st.session_state[key_3d_ang_y]),
+                        ang_x_deg=float(st.session_state[key_3d_ang_x]),
+                        cam_dist=float(st.session_state[key_3d_zoom]),
+                        brillo=float(st.session_state[key_3d_brillo]),
+                        giro_inicial=bool(st.session_state[key_3d_giro_ini]),
+                        key_suffix=f"ed_{idx}",
+                        disco_idx=idx,
+                        portada_orig_url=st.session_state[key_3d_frente],
+                        reverso_orig_url=st.session_state[key_3d_atras],
+                        galeria_imagenes=galeria_fs,
+                        ediciones_galeria=ediciones_fs,
                     )
-                    imagenes_ver = obtener_imagenes_release_discogs(versiones_cd[idx_ver_sel]["id"])
 
-                opciones_pool = []
-                urls_pool = set()
-                if portada_guardada and portada_guardada not in urls_pool:
-                    urls_pool.add(portada_guardada)
-                    opciones_pool.append({"etiqueta": "📌 Portada guardada", "url": portada_guardada})
-                for im in imagenes_ver:
-                    if im["url"] not in urls_pool:
-                        urls_pool.add(im["url"])
-                        opciones_pool.append(im)
-
-                if opciones_pool:
-                    st.markdown(
-                        "<style>"
-                        ".gal-edit-col img { aspect-ratio: 1 / 1; object-fit: contain; background: #0b101b; border-radius: 6px; }"
-                        "</style>",
-                        unsafe_allow_html=True,
+                with col_3d_ctrl:
+                    versiones_cd = buscar_versiones_cd_discogs(
+                        artista=disco.get("Artista", ""),
+                        album=disco.get("Álbum", ""),
+                        discogs_id=disco.get("Discogs_ID", ""),
                     )
-                    col_frente, col_trasera = st.columns(2)
+                    imagenes_ver = []
+                    if versiones_cd:
+                        idx_ver_sel = st.selectbox(
+                            "💿 Versión en CD (Discogs)",
+                            range(len(versiones_cd)),
+                            format_func=lambda k: versiones_cd[k]["etiqueta"],
+                            key=f"ver_cd_3d_{idx}",
+                        )
+                        imagenes_ver = obtener_imagenes_release_discogs(versiones_cd[idx_ver_sel]["id"])
 
-                    with col_frente:
-                        st.markdown("**🖼️ Portada (frente)**")
-                        with st.container(height=320, border=True):
-                            for p_i, op in enumerate(opciones_pool):
-                                st.markdown("<div class='gal-edit-col'>", unsafe_allow_html=True)
-                                st.image(op["url"], use_container_width=True)
-                                st.markdown("</div>", unsafe_allow_html=True)
-                                st.caption(op["etiqueta"])
-                                es_f = st.session_state[key_3d_frente] == op["url"]
-                                if st.button(
-                                    "✅ Frente" if es_f else "Usar frente",
-                                    key=f"set_f_3d_{idx}_{p_i}",
-                                    use_container_width=True,
-                                ):
-                                    st.session_state[key_3d_frente] = op["url"]
-                                    _guardar_estado_3d()
-                                    _refrescar_dialogo(idx)
-                                if p_i < len(opciones_pool) - 1:
-                                    st.divider()
+                    opciones_pool = []
+                    urls_pool = set()
+                    if portada_guardada and portada_guardada not in urls_pool:
+                        urls_pool.add(portada_guardada)
+                        opciones_pool.append({"etiqueta": "📌 Portada guardada", "url": portada_guardada})
+                    for im in imagenes_ver:
+                        if im["url"] not in urls_pool:
+                            urls_pool.add(im["url"])
+                            opciones_pool.append(im)
 
-                    with col_trasera:
-                        st.markdown("**🔙 Cara trasera / lomos**")
-                        with st.container(height=320, border=True):
-                            for p_i, op in enumerate(opciones_pool):
-                                st.markdown("<div class='gal-edit-col'>", unsafe_allow_html=True)
-                                st.image(op["url"], use_container_width=True)
-                                st.markdown("</div>", unsafe_allow_html=True)
-                                st.caption(op["etiqueta"])
-                                es_b = st.session_state[key_3d_atras] == op["url"]
-                                if st.button(
-                                    "✅ Trasera" if es_b else "Usar trasera",
-                                    key=f"set_b_3d_{idx}_{p_i}",
-                                    use_container_width=True,
-                                ):
-                                    st.session_state[key_3d_atras] = op["url"]
-                                    _guardar_estado_3d()
-                                    _refrescar_dialogo(idx)
-                                if p_i < len(opciones_pool) - 1:
-                                    st.divider()
+                    if opciones_pool:
+                        st.markdown(
+                            "<style>"
+                            ".gal-edit-col img { aspect-ratio: 1 / 1; object-fit: contain; background: #0b101b; border-radius: 6px; }"
+                            "</style>",
+                            unsafe_allow_html=True,
+                        )
+                        col_frente, col_trasera = st.columns(2)
 
-                    if st.button("🚫 Quitar imagen trasera", key=f"clr_b_3d_{idx}", use_container_width=True):
-                        st.session_state[key_3d_atras] = ""
-                        _guardar_estado_3d()
-                        _refrescar_dialogo(idx)
-                else:
-                    st.info("No se encontraron imágenes adicionales en esta versión.")
+                        with col_frente:
+                            st.markdown("**🖼️ Portada (frente)**")
+                            with st.container(height=320, border=True):
+                                for p_i, op in enumerate(opciones_pool):
+                                    st.markdown("<div class='gal-edit-col'>", unsafe_allow_html=True)
+                                    st.image(op["url"], use_container_width=True)
+                                    st.markdown("</div>", unsafe_allow_html=True)
+                                    st.caption(op["etiqueta"])
+                                    es_f = st.session_state[key_3d_frente] == op["url"]
+                                    if st.button(
+                                        "✅ Frente" if es_f else "Usar frente",
+                                        key=f"set_f_3d_{idx}_{p_i}",
+                                        use_container_width=True,
+                                    ):
+                                        st.session_state[key_3d_frente] = op["url"]
+                                        _guardar_estado_3d()
+                                        _refrescar_dialogo(idx)
+                                    if p_i < len(opciones_pool) - 1:
+                                        st.divider()
 
-                st.markdown("**📐 Ajuste de lomos laterales**")
-                st.checkbox(
-                    "Extraer lomos desde los bordes de la imagen trasera",
-                    value=st.session_state[key_3d_lomo_on],
-                    key=key_3d_lomo_on,
-                    on_change=_guardar_estado_3d,
-                )
-                st.slider(
-                    "Ancho de recorte por lomo (%)",
-                    min_value=0.0,
-                    max_value=15.0,
-                    value=float(st.session_state[key_3d_lomo_pct]),
-                    step=0.1,
-                    key=key_3d_lomo_pct,
-                    disabled=not st.session_state[key_3d_lomo_on],
-                    on_change=_guardar_estado_3d,
-                )
+                        with col_trasera:
+                            st.markdown("**🔙 Cara trasera / lomos**")
+                            with st.container(height=320, border=True):
+                                for p_i, op in enumerate(opciones_pool):
+                                    st.markdown("<div class='gal-edit-col'>", unsafe_allow_html=True)
+                                    st.image(op["url"], use_container_width=True)
+                                    st.markdown("</div>", unsafe_allow_html=True)
+                                    st.caption(op["etiqueta"])
+                                    es_b = st.session_state[key_3d_atras] == op["url"]
+                                    if st.button(
+                                        "✅ Trasera" if es_b else "Usar trasera",
+                                        key=f"set_b_3d_{idx}_{p_i}",
+                                        use_container_width=True,
+                                    ):
+                                        st.session_state[key_3d_atras] = op["url"]
+                                        _guardar_estado_3d()
+                                        _refrescar_dialogo(idx)
+                                    if p_i < len(opciones_pool) - 1:
+                                        st.divider()
 
-                st.markdown("**🎬 Movimiento, ángulo y cámara**")
-                st.checkbox(
-                    "Iniciar con rotación automática activa",
-                    value=st.session_state[key_3d_giro_ini],
-                    key=key_3d_giro_ini,
-                    on_change=_guardar_estado_3d,
-                )
-                c_vel, c_bri = st.columns(2)
-                with c_vel:
-                    st.slider(
-                        "Velocidad de giro",
-                        min_value=0.1,
-                        max_value=3.5,
-                        value=float(st.session_state[key_3d_vel]),
-                        step=0.1,
-                        key=key_3d_vel,
-                        on_change=_guardar_estado_3d,
-                    )
-                with c_bri:
-                    st.slider(
-                        "Iluminación / brillo",
-                        min_value=0.5,
-                        max_value=2.0,
-                        value=float(st.session_state[key_3d_brillo]),
-                        step=0.05,
-                        key=key_3d_brillo,
-                        on_change=_guardar_estado_3d,
-                    )
-                c_ay, c_ax = st.columns(2)
-                with c_ay:
-                    st.slider(
-                        "Ángulo horizontal inicial (°)",
-                        min_value=-180.0,
-                        max_value=180.0,
-                        value=float(st.session_state[key_3d_ang_y]),
-                        step=5.0,
-                        key=key_3d_ang_y,
-                        on_change=_guardar_estado_3d,
-                    )
-                with c_ax:
-                    st.slider(
-                        "Inclinación vertical (°)",
-                        min_value=-45.0,
-                        max_value=45.0,
-                        value=float(st.session_state[key_3d_ang_x]),
-                        step=1.0,
-                        key=key_3d_ang_x,
-                        on_change=_guardar_estado_3d,
-                    )
-                st.slider(
-                    "Distancia de cámara (zoom)",
-                    min_value=2.5,
-                    max_value=7.0,
-                    value=float(st.session_state[key_3d_zoom]),
-                    step=0.05,
-                    key=key_3d_zoom,
-                    on_change=_guardar_estado_3d,
-                )
-                if st.button("↺ Restablecer ajustes 3D", key=f"rst_3d_{idx}", use_container_width=True):
-                    st.session_state[key_3d_vel] = 1.0
-                    st.session_state[key_3d_ang_y] = -20.0
-                    st.session_state[key_3d_ang_x] = 5.0
-                    st.session_state[key_3d_zoom] = 4.05
-                    st.session_state[key_3d_brillo] = 1.15
-                    st.session_state[key_3d_giro_ini] = True
-                    st.session_state[key_3d_lomo_on] = True
-                    st.session_state[key_3d_lomo_pct] = 4.3
-                    _guardar_estado_3d()
-                    st.rerun()
-
-        st.divider()
-        st.markdown("#### 🖼️ Buscar y elegir carátula")
-        key_q_portada = f"q_portada_{idx}"
-        key_res_portada = f"res_portada_{idx}"
-        key_ed_portada = f"ed_Portada_{idx}"
-
-        if key_ed_portada not in st.session_state:
-            st.session_state[key_ed_portada] = "" if pd.isna(disco["Portada"]) else str(disco["Portada"])
-
-        def _disparar_busqueda_portada(k_q=key_q_portada, k_res=key_res_portada, d_id=disco.get("Discogs_ID", "")):
-            q_val = st.session_state.get(k_q, "")
-            st.session_state[k_res] = buscar_opciones_portada_edicion(q_val, d_id)
-
-        c_busq_p, c_btn_p = st.columns([3, 1])
-        with c_busq_p:
-            st.text_input(
-                "Buscar carátula por artista / álbum (presiona Enter para buscar)",
-                value=f"{disco['Artista']} {disco['Álbum']}".strip(),
-                key=key_q_portada,
-                on_change=_disparar_busqueda_portada,
-            )
-        with c_btn_p:
-            st.write("")
-            st.write("")
-            if st.button("🔍 Buscar imágenes", key=f"btn_busq_portada_{idx}", use_container_width=True):
-                with st.spinner("Buscando carátulas..."):
-                    _disparar_busqueda_portada()
-
-        candidatas = st.session_state.get(key_res_portada)
-        if candidatas is not None:
-            if not candidatas:
-                st.info("No se encontraron imágenes para esa búsqueda. Prueba ajustando el artista o álbum.")
-            else:
-                st.caption(f"{len(candidatas)} carátulas encontradas — haz clic en «Elegir» para aplicarla de inmediato:")
-                cols_p = st.columns(4)
-                for i_img, cand in enumerate(candidatas[:12]):
-                    with cols_p[i_img % 4]:
-                        st.image(cand["url"], use_container_width=True)
-                        st.caption(cand["etiqueta"])
-                        es_actual = st.session_state.get(key_ed_portada, "") == cand["url"]
-                        txt_btn = "✅ Elegida" if es_actual else "Elegir"
-                        if st.button(txt_btn, key=f"sel_cand_{idx}_{i_img}", use_container_width=True):
-                            df_col.loc[idx, "Portada"] = cand["url"]
-                            df_col.loc[idx, "Portada_3D_Frente"] = cand["url"]
-                            guardar_csv(df_col, ARCHIVO_COLECCION)
-                            st.session_state[key_ed_portada] = cand["url"]
-                            st.session_state[key_3d_frente] = cand["url"]
-                            st.session_state[key_3d_guardado] = f"Carátula actualizada ({cand['etiqueta']})."
+                        if st.button("🚫 Quitar imagen trasera", key=f"clr_b_3d_{idx}", use_container_width=True):
+                            st.session_state[key_3d_atras] = ""
+                            _guardar_estado_3d()
                             _refrescar_dialogo(idx)
+                    else:
+                        st.info("No se encontraron imágenes adicionales en esta versión.")
 
-        st.divider()
-        with st.form(f"form_editar_{idx}"):
-            nuevos = {}
-            for col in EDITABLES:
-                actual = "" if pd.isna(disco[col]) else str(disco[col])
-                nombre = col.replace("_", " ")
-                if col in COLS_ESTADO:
-                    opciones = ESTADOS if actual in ESTADOS else ESTADOS + [actual]
-                    nuevos[col] = st.selectbox(nombre, opciones, index=opciones.index(actual), key=f"ed_{col}_{idx}")
-                elif col == "Portada":
-                    nuevos[col] = st.text_input(nombre, key=key_ed_portada)
-                elif col == "Mi_Matriz":
-                    nuevos[col] = st.text_area(
-                        "Mi matriz / SID / IFPI", actual, key=f"ed_{col}_{idx}", height=80,
-                        help="Códigos grabados en el anillo interior de tu disco. Se comparan con la edición de Discogs.")
+                    st.markdown("**📐 Ajuste de lomos laterales**")
+                    st.checkbox(
+                        "Extraer lomos desde los bordes de la imagen trasera",
+                        value=st.session_state[key_3d_lomo_on],
+                        key=key_3d_lomo_on,
+                        on_change=_guardar_estado_3d,
+                    )
+                    st.slider(
+                        "Ancho de recorte por lomo (%)",
+                        min_value=0.0,
+                        max_value=15.0,
+                        value=float(st.session_state[key_3d_lomo_pct]),
+                        step=0.1,
+                        key=key_3d_lomo_pct,
+                        disabled=not st.session_state[key_3d_lomo_on],
+                        on_change=_guardar_estado_3d,
+                    )
+
+                    st.markdown("**🎬 Movimiento, ángulo y cámara**")
+                    st.checkbox(
+                        "Iniciar con rotación automática activa",
+                        value=st.session_state[key_3d_giro_ini],
+                        key=key_3d_giro_ini,
+                        on_change=_guardar_estado_3d,
+                    )
+                    c_vel, c_bri = st.columns(2)
+                    with c_vel:
+                        st.slider(
+                            "Velocidad de giro",
+                            min_value=0.1,
+                            max_value=3.5,
+                            value=float(st.session_state[key_3d_vel]),
+                            step=0.1,
+                            key=key_3d_vel,
+                            on_change=_guardar_estado_3d,
+                        )
+                    with c_bri:
+                        st.slider(
+                            "Iluminación / brillo",
+                            min_value=0.5,
+                            max_value=2.0,
+                            value=float(st.session_state[key_3d_brillo]),
+                            step=0.05,
+                            key=key_3d_brillo,
+                            on_change=_guardar_estado_3d,
+                        )
+                    c_ay, c_ax = st.columns(2)
+                    with c_ay:
+                        st.slider(
+                            "Ángulo horizontal inicial (°)",
+                            min_value=-180.0,
+                            max_value=180.0,
+                            value=float(st.session_state[key_3d_ang_y]),
+                            step=5.0,
+                            key=key_3d_ang_y,
+                            on_change=_guardar_estado_3d,
+                        )
+                    with c_ax:
+                        st.slider(
+                            "Inclinación vertical (°)",
+                            min_value=-45.0,
+                            max_value=45.0,
+                            value=float(st.session_state[key_3d_ang_x]),
+                            step=1.0,
+                            key=key_3d_ang_x,
+                            on_change=_guardar_estado_3d,
+                        )
+                    st.slider(
+                        "Distancia de cámara (zoom)",
+                        min_value=2.5,
+                        max_value=7.0,
+                        value=float(st.session_state[key_3d_zoom]),
+                        step=0.05,
+                        key=key_3d_zoom,
+                        on_change=_guardar_estado_3d,
+                    )
+                    if st.button("↺ Restablecer ajustes 3D", key=f"rst_3d_{idx}", use_container_width=True):
+                        st.session_state[key_3d_vel] = 1.0
+                        st.session_state[key_3d_ang_y] = -20.0
+                        st.session_state[key_3d_ang_x] = 5.0
+                        st.session_state[key_3d_zoom] = 4.05
+                        st.session_state[key_3d_brillo] = 1.15
+                        st.session_state[key_3d_giro_ini] = True
+                        st.session_state[key_3d_lomo_on] = True
+                        st.session_state[key_3d_lomo_pct] = 4.3
+                        _guardar_estado_3d()
+                        st.rerun()
+
+            st.divider()
+            st.markdown("#### 🖼️ Buscar y elegir carátula")
+            key_q_portada = f"q_portada_{idx}"
+            key_res_portada = f"res_portada_{idx}"
+            key_ed_portada = f"ed_Portada_{idx}"
+
+            if key_ed_portada not in st.session_state:
+                st.session_state[key_ed_portada] = "" if pd.isna(disco["Portada"]) else str(disco["Portada"])
+
+            def _disparar_busqueda_portada(k_q=key_q_portada, k_res=key_res_portada, d_id=disco.get("Discogs_ID", "")):
+                q_val = st.session_state.get(k_q, "")
+                st.session_state[k_res] = buscar_opciones_portada_edicion(q_val, d_id)
+
+            c_busq_p, c_btn_p = st.columns([3, 1])
+            with c_busq_p:
+                st.text_input(
+                    "Buscar carátula por artista / álbum (presiona Enter para buscar)",
+                    value=f"{disco['Artista']} {disco['Álbum']}".strip(),
+                    key=key_q_portada,
+                    on_change=_disparar_busqueda_portada,
+                )
+            with c_btn_p:
+                st.write("")
+                st.write("")
+                if st.button("🔍 Buscar imágenes", key=f"btn_busq_portada_{idx}", use_container_width=True):
+                    with st.spinner("Buscando carátulas..."):
+                        _disparar_busqueda_portada()
+
+            candidatas = st.session_state.get(key_res_portada)
+            if candidatas is not None:
+                if not candidatas:
+                    st.info("No se encontraron imágenes para esa búsqueda. Prueba ajustando el artista o álbum.")
                 else:
-                    nuevos[col] = st.text_input(nombre, actual, key=f"ed_{col}_{idx}")
-            if st.form_submit_button("💾 Guardar cambios"):
-                for col, valor in nuevos.items():
-                    df_col.loc[idx, col] = a_numero(valor) if col in COLS_NUMERICAS else valor
-                guardar_csv(df_col, ARCHIVO_COLECCION)
-                st.session_state.pop(key_res_portada, None)
-                st.session_state.pop(key_ed_portada, None)
-                st.session_state[key_3d_guardado] = "Cambios guardados."
-        st.markdown("**Zona de peligro**")
-        confirmar = st.checkbox("Confirmar eliminación", key=f"conf_{idx}")
-        if st.button("🗑️ Eliminar disco", key=f"del_{idx}", disabled=not confirmar):
-            guardar_csv(df_col.drop(idx).reset_index(drop=True), ARCHIVO_COLECCION)
-            st.session_state["aviso"] = "Disco eliminado."
-            st.rerun()
+                    st.caption(f"{len(candidatas)} carátulas encontradas — haz clic en «Elegir» para aplicarla de inmediato:")
+                    cols_p = st.columns(4)
+                    for i_img, cand in enumerate(candidatas[:12]):
+                        with cols_p[i_img % 4]:
+                            st.image(cand["url"], use_container_width=True)
+                            st.caption(cand["etiqueta"])
+                            es_actual = st.session_state.get(key_ed_portada, "") == cand["url"]
+                            txt_btn = "✅ Elegida" if es_actual else "Elegir"
+                            if st.button(txt_btn, key=f"sel_cand_{idx}_{i_img}", use_container_width=True):
+                                df_col.loc[idx, "Portada"] = cand["url"]
+                                df_col.loc[idx, "Portada_3D_Frente"] = cand["url"]
+                                guardar_csv(df_col, ARCHIVO_COLECCION)
+                                st.session_state[key_ed_portada] = cand["url"]
+                                st.session_state[key_3d_frente] = cand["url"]
+                                st.session_state[key_3d_guardado] = f"Carátula actualizada ({cand['etiqueta']})."
+                                _refrescar_dialogo(idx)
+
+            st.divider()
+            with st.form(f"form_editar_{idx}"):
+                nuevos = {}
+                for col in EDITABLES:
+                    actual = "" if pd.isna(disco[col]) else str(disco[col])
+                    nombre = col.replace("_", " ")
+                    if col in COLS_ESTADO:
+                        opciones = ESTADOS if actual in ESTADOS else ESTADOS + [actual]
+                        nuevos[col] = st.selectbox(nombre, opciones, index=opciones.index(actual), key=f"ed_{col}_{idx}")
+                    elif col == "Portada":
+                        nuevos[col] = st.text_input(nombre, key=key_ed_portada)
+                    elif col == "Mi_Matriz":
+                        nuevos[col] = st.text_area(
+                            "Mi matriz / SID / IFPI", actual, key=f"ed_{col}_{idx}", height=80,
+                            help="Códigos grabados en el anillo interior de tu disco. Se comparan con la edición de Discogs.")
+                    else:
+                        nuevos[col] = st.text_input(nombre, actual, key=f"ed_{col}_{idx}")
+                if st.form_submit_button("💾 Guardar cambios"):
+                    for col, valor in nuevos.items():
+                        df_col.loc[idx, col] = a_numero(valor) if col in COLS_NUMERICAS else valor
+                    guardar_csv(df_col, ARCHIVO_COLECCION)
+                    st.session_state.pop(key_res_portada, None)
+                    st.session_state.pop(key_ed_portada, None)
+                    st.session_state[key_3d_guardado] = "Cambios guardados."
+            st.markdown("**Zona de peligro**")
+            confirmar = st.checkbox("Confirmar eliminación", key=f"conf_{idx}")
+            if st.button("🗑️ Eliminar disco", key=f"del_{idx}", disabled=not confirmar):
+                guardar_csv(df_col.drop(idx).reset_index(drop=True), ARCHIVO_COLECCION)
+                st.session_state["aviso"] = "Disco eliminado."
+                st.rerun()
 
 
 # --- PÁGINAS ---
