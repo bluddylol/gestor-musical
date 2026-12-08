@@ -219,7 +219,7 @@ def cargar_datos(archivo, columnas):
         )
     if "Lomo_3D_Pct" in df.columns:
         df["Lomo_3D_Pct"] = df["Lomo_3D_Pct"].apply(
-            lambda v: str(v).strip() if str(v).strip() else "4.3"
+            lambda v: str(v).strip() if str(v).strip() else "4.2"
         )
     defaults_3d = {
         "Vel_3D": "1.0",
@@ -392,7 +392,7 @@ def _normalizar_df_sheets(df, columnas):
         )
     if "Lomo_3D_Pct" in out.columns:
         out["Lomo_3D_Pct"] = out["Lomo_3D_Pct"].apply(
-            lambda v: str(v).strip() if str(v).strip() and str(v).strip().lower() != "nan" else "4.3"
+            lambda v: str(v).strip() if str(v).strip() and str(v).strip().lower() != "nan" else "4.2"
         )
     defaults_3d = {
         "Vel_3D": "1.0",
@@ -685,7 +685,7 @@ def _aplicar_guardado_3d_desde_url():
             frente_u = str(payload.get("frente_url", "") or "").strip()
             atras_u = str(payload.get("atras_url", "") or "").strip()
             lomo_on = bool(payload.get("lomo_on", True))
-            lomo_pct = float(payload.get("lomo_pct", 4.3))
+            lomo_pct = float(payload.get("lomo_pct", 4.2))
             vel = float(payload.get("vel", 1.0))
             ang_y = float(payload.get("ang_y", -20.0))
             ang_x = float(payload.get("ang_x", 5.0))
@@ -1927,7 +1927,7 @@ def render_caja_3d(
     formato="",
     portada_url="",
     reverso_url="",
-    spine_frac=0.043,
+    spine_frac=0.042,
     usar_lomos_reverso=True,
     vel_giro=1.0,
     ang_y_deg=-20.0,
@@ -2416,7 +2416,7 @@ def render_caja_3d(
               <div class="ctrl-row">
                 <div class="ctrl-label">
                   <span>Recorte por lomo</span>
-                  <span id="valLomoPct">4.3%</span>
+                  <span id="valLomoPct">4.2%</span>
                 </div>
                 <input type="range" id="rngLomoPct" min="0" max="15" step="0.1" />
               </div>
@@ -2949,7 +2949,7 @@ def render_caja_3d(
 
           btnResetFs.addEventListener("click", () => {{
             useSpineFromBack = true;
-            spineFracCfg = 0.043;
+            spineFracCfg = 0.042;
             spinSpeedMult = 1.0;
             applyBrightness(1.15);
             initYaw = (-20 * Math.PI) / 180.0;
@@ -3209,7 +3209,49 @@ def render_caja_3d(
             ev.stopPropagation();
             setSpin(!spinning);
           }}
+          function handleIframeNavAndEsc(ev) {{
+            if (ev.altKey || ev.ctrlKey || ev.metaKey) return;
+            const el = ev.target || document.activeElement;
+            if (el) {{
+              const tag = (el.tagName || "").toLowerCase();
+              if (tag === "input" || tag === "textarea" || tag === "select" || el.isContentEditable) {{
+                return;
+              }}
+            }}
+            if (ev.key === "Escape") {{
+              if (document.fullscreenElement) {{
+                document.exitFullscreen().catch(() => {{}});
+                return;
+              }}
+              if (pseudoFs) {{
+                pseudoFs = false;
+                container.classList.remove("pseudo-fs");
+                updateFsState();
+                return;
+              }}
+              try {{
+                if (window.parent && typeof window.parent.__fichaCloseDialog === "function") {{
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  window.parent.__fichaCloseDialog();
+                }}
+              }} catch (_) {{}}
+              return;
+            }}
+            if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") {{
+              if (isAnyFullscreen()) return;
+              try {{
+                if (window.parent && typeof window.parent.__fichaTriggerNav === "function") {{
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  window.parent.__fichaTriggerNav(ev.key === "ArrowLeft" ? -1 : 1);
+                }}
+              }} catch (_) {{}}
+            }}
+          }}
+
           window.addEventListener("keydown", handleSpaceToggle, true);
+          window.addEventListener("keydown", handleIframeNavAndEsc, true);
           try {{
             if (window.parent && window.parent !== window) {{
               if (window.parent.__caja3dSpaceHandler) {{
@@ -3278,7 +3320,7 @@ def mostrar_detalles(idx):
             st.markdown(
                 f"<div class='ficha-nav-counter' style='text-align:center;font-size:0.82rem;color:#9ca3af;line-height:1.25;'>"
                 f"Álbum <b>{pos_actual + 1}</b> de <b>{total_vis}</b>"
-                f"<span class='hide-mobile-hint'> · Usa <b>←</b> y <b>→</b> para navegar</span></div>",
+                f"<span class='hide-mobile-hint'> · Usa <b>←</b> y <b>→</b> para navegar · <b>Esc</b> salir</span></div>",
                 unsafe_allow_html=True,
             )
         with c_next:
@@ -3286,66 +3328,135 @@ def mostrar_detalles(idx):
                 st.session_state["reabrir_ficha_idx"] = idx_next
                 st.rerun()
 
-        components.html(
-            f"""
-            <script>
-            (function() {{
-                const win = window.parent || window;
-                const doc = win.document;
-                const currentIdx = {int(idx)};
+    components.html(
+        f"""
+        <script>
+        (function() {{
+            const win = window.parent || window;
+            const doc = win.document;
+            const currentIdx = {int(idx)};
+            const canNav = {"true" if total_vis > 1 else "false"};
+            let navLock = false;
 
-                function isTypingTarget(el) {{
-                    if (!el) return false;
-                    const tag = (el.tagName || "").toLowerCase();
-                    if (tag === "input" || tag === "textarea" || tag === "select") return true;
-                    if (el.isContentEditable) return true;
-                    if (el.closest && el.closest('[data-baseweb="select"], [data-testid="stTextInput"], [data-testid="stTextArea"]')) {{
-                        return true;
-                    }}
-                    return false;
+            function isTypingTarget(el) {{
+                if (!el) return false;
+                const tag = (el.tagName || "").toLowerCase();
+                if (tag === "input" || tag === "textarea" || tag === "select") return true;
+                if (el.isContentEditable) return true;
+                if (el.closest && el.closest('[data-baseweb="select"], [data-baseweb="popover"], [data-testid="stTextInput"], [data-testid="stTextArea"]')) {{
+                    return true;
                 }}
+                return false;
+            }}
 
-                function triggerNav(delta) {{
-                    const labelMatch = delta < 0 ? "Anterior" : "Siguiente";
-                    const dialog = doc.querySelector('[data-testid="stDialog"]');
-                    const scope = dialog || doc;
-                    const btns = Array.from(scope.querySelectorAll('button'));
-                    const targetBtn = btns.find(b => (b.innerText || b.textContent || "").includes(labelMatch));
-                    if (targetBtn) {{
-                        targetBtn.click();
-                        return;
-                    }}
+            function findDialog() {{
+                return doc.querySelector('[data-testid="stDialog"]') || doc.querySelector('[role="dialog"]');
+            }}
+
+            function triggerNav(delta) {{
+                if (!canNav || navLock) return;
+                const dialog = findDialog();
+                if (!dialog) return;
+                const labelMatch = delta < 0 ? "Anterior" : "Siguiente";
+                const btns = Array.from(dialog.querySelectorAll('button'));
+                const targetBtn = btns.find(b => (b.innerText || b.textContent || "").includes(labelMatch));
+                if (targetBtn && !targetBtn.disabled) {{
+                    navLock = true;
+                    targetBtn.click();
+                    setTimeout(() => {{ navLock = false; }}, 700);
+                    return;
+                }}
+                try {{
+                    navLock = true;
+                    const u = new URL(win.location.href);
+                    u.searchParams.set("nav_ficha", JSON.stringify({{ idx: currentIdx, delta: delta }}));
+                    win.location.assign(u.toString());
+                }} catch (_) {{
+                    navLock = false;
+                }}
+            }}
+
+            function closeDialog() {{
+                const dialog = findDialog();
+                if (!dialog) return;
+                if (doc.fullscreenElement) {{
+                    try {{ doc.exitFullscreen(); }} catch (_) {{}}
+                    return;
+                }}
+                const iframes = Array.from(dialog.querySelectorAll('iframe'));
+                for (const ifr of iframes) {{
                     try {{
-                        const u = new URL(win.location.href);
-                        u.searchParams.set("nav_ficha", JSON.stringify({{ idx: currentIdx, delta: delta }}));
-                        win.location.href = u.toString();
+                        const idoc = ifr.contentDocument || (ifr.contentWindow && ifr.contentWindow.document);
+                        if (idoc) {{
+                            if (idoc.fullscreenElement) {{
+                                idoc.exitFullscreen();
+                                return;
+                            }}
+                            const pseudoWrap = idoc.getElementById("wrap");
+                            if (pseudoWrap && pseudoWrap.classList.contains("pseudo-fs")) {{
+                                const fsBtn = idoc.getElementById("btnFullscreen");
+                                if (fsBtn) fsBtn.click();
+                                return;
+                            }}
+                        }}
                     }} catch (_) {{}}
                 }}
 
-                if (win.__fichaKeyNavHandler) {{
-                    doc.removeEventListener("keydown", win.__fichaKeyNavHandler, true);
+                const closeBtn =
+                    dialog.querySelector('button[aria-label="Close"]') ||
+                    dialog.querySelector('button[aria-label="Cerrar"]') ||
+                    dialog.querySelector('[data-testid="stDialogCloseButton"] button') ||
+                    dialog.querySelector('[data-testid="stDialogCloseButton"]') ||
+                    Array.from(dialog.querySelectorAll('button')).find(b => {{
+                        const aria = (b.getAttribute("aria-label") || "").toLowerCase();
+                        const title = (b.getAttribute("title") || "").toLowerCase();
+                        return aria.includes("close") || aria.includes("cerrar") || title.includes("close") || title.includes("cerrar");
+                    }});
+                if (closeBtn) {{
+                    closeBtn.click();
                 }}
-                win.__fichaKeyNavHandler = function(ev) {{
-                    if (ev.altKey || ev.ctrlKey || ev.metaKey) return;
-                    if (isTypingTarget(doc.activeElement) || isTypingTarget(ev.target)) return;
-                    const dialog = doc.querySelector('[data-testid="stDialog"]');
-                    if (!dialog) return;
-                    if (ev.key === "ArrowLeft") {{
-                        ev.preventDefault();
-                        ev.stopPropagation();
-                        triggerNav(-1);
-                    }} else if (ev.key === "ArrowRight") {{
-                        ev.preventDefault();
-                        ev.stopPropagation();
-                        triggerNav(1);
-                    }}
-                }};
-                doc.addEventListener("keydown", win.__fichaKeyNavHandler, true);
-            }})();
-            </script>
-            """,
-            height=0,
-        )
+            }}
+
+            function handleKeyDown(ev) {{
+                if (ev.altKey || ev.ctrlKey || ev.metaKey) return;
+                const dialog = findDialog();
+                if (!dialog) return;
+
+                if (ev.key === "Escape") {{
+                    if (doc.querySelector('[data-baseweb="popover"]')) return;
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    closeDialog();
+                    return;
+                }}
+
+                if (isTypingTarget(doc.activeElement) || isTypingTarget(ev.target)) return;
+                if (ev.key === "ArrowLeft") {{
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    triggerNav(-1);
+                }} else if (ev.key === "ArrowRight") {{
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    triggerNav(1);
+                }}
+            }}
+
+            win.__fichaTriggerNav = triggerNav;
+            win.__fichaCloseDialog = closeDialog;
+
+            if (win.__fichaKeyNavHandler) {{
+                doc.removeEventListener("keydown", win.__fichaKeyNavHandler, true);
+                win.removeEventListener("keydown", win.__fichaKeyNavHandler, true);
+            }}
+            win.__fichaKeyNavHandler = handleKeyDown;
+            doc.addEventListener("keydown", handleKeyDown, true);
+            win.addEventListener("keydown", handleKeyDown, true);
+        }})();
+        </script>
+        """,
+        height=0,
+    )
 
     tab_ficha, tab_editar = st.tabs(["📄 Ficha", "✏️ Editar / Eliminar"])
 
@@ -3371,7 +3482,7 @@ def mostrar_detalles(idx):
     frente_csv = str(disco.get("Portada_3D_Frente", "") or "").strip()
     atras_csv = str(disco.get("Portada_3D_Atras", "") or "").strip()
     lomo_on_csv = str(disco.get("Lomo_3D_Activo", "1") or "1").strip().lower() not in ("0", "false", "no")
-    lomo_pct_csv = _leer_float_col("Lomo_3D_Pct", 4.3)
+    lomo_pct_csv = _leer_float_col("Lomo_3D_Pct", 4.2)
     vel_csv = _leer_float_col("Vel_3D", 1.0)
     ang_y_csv = _leer_float_col("Ang_Y_3D", -20.0)
     ang_x_csv = _leer_float_col("Ang_X_3D", 5.0)
@@ -3427,7 +3538,7 @@ def mostrar_detalles(idx):
         df_col.loc[idx, "Portada_3D_Atras"] = val_atras_norm
         st.session_state[f"_last_csv_atras_{idx}"] = val_atras_norm
         df_col.loc[idx, "Lomo_3D_Activo"] = "1" if st.session_state.get(key_3d_lomo_on, True) else "0"
-        df_col.loc[idx, "Lomo_3D_Pct"] = str(st.session_state.get(key_3d_lomo_pct, 4.3))
+        df_col.loc[idx, "Lomo_3D_Pct"] = str(st.session_state.get(key_3d_lomo_pct, 4.2))
         df_col.loc[idx, "Vel_3D"] = str(st.session_state.get(key_3d_vel, 1.0))
         df_col.loc[idx, "Ang_Y_3D"] = str(st.session_state.get(key_3d_ang_y, -20.0))
         df_col.loc[idx, "Ang_X_3D"] = str(st.session_state.get(key_3d_ang_x, 5.0))
@@ -3766,7 +3877,7 @@ def mostrar_detalles(idx):
                         st.session_state[key_3d_brillo] = 1.15
                         st.session_state[key_3d_giro_ini] = True
                         st.session_state[key_3d_lomo_on] = True
-                        st.session_state[key_3d_lomo_pct] = 4.3
+                        st.session_state[key_3d_lomo_pct] = 4.2
                         _guardar_estado_3d()
                         st.rerun()
 
