@@ -207,8 +207,6 @@ def guardar_csv(df, archivo, sincronizar_sheets=True):
     _actualizar_cache_sesion(archivo, df)
     if not sincronizar_sheets or sin_cambios:
         return
-    if not sincronizar_sheets:
-        return
     try:
         sheet_id, tab_col, tab_wish = _obtener_config_sheets()
         if not sheet_id:
@@ -537,6 +535,7 @@ def sincronizar_bidireccional_sheets(archivo_local, columnas, titulo_pestana, re
     if mtime_local > ultima_sync_ts + 1.0:
         escribir_pestana_sheets(df_local, titulo_pestana, columnas)
         _marcar_sync(titulo_pestana)
+        _actualizar_cache_sesion(archivo_local, df_local)
         return df_local, "Actualizado Google Sheets desde cambios locales"
 
     if respaldar_antes and not df_local.empty:
@@ -574,6 +573,8 @@ def render_panel_google_sheets(df_c=None, df_w=None, archivo_col=None, archivo_w
                 _marcar_sync(tab_col)
                 escribir_pestana_sheets(d_w, tab_wish, c_wish)
                 _marcar_sync(tab_wish)
+                _actualizar_cache_sesion(a_col, d_c)
+                _actualizar_cache_sesion(a_wish, d_w)
                 st.session_state["aviso"] = "Colección y Wishlist subidas a Google Sheets."
                 st.rerun()
             except GoogleSheetsError as e:
@@ -592,8 +593,10 @@ def render_panel_google_sheets(df_c=None, df_w=None, archivo_col=None, archivo_w
                 st.error(str(e))
         if b4.button("🔄 Sincronizar", key="gs_btn_sync", use_container_width=True):
             try:
-                _, msg_c = sincronizar_bidireccional_sheets(a_col, c_col, tab_col)
-                _, msg_w = sincronizar_bidireccional_sheets(a_wish, c_wish, tab_wish)
+                d_c_sync, msg_c = sincronizar_bidireccional_sheets(a_col, c_col, tab_col)
+                d_w_sync, msg_w = sincronizar_bidireccional_sheets(a_wish, c_wish, tab_wish)
+                _actualizar_cache_sesion(a_col, d_c_sync)
+                _actualizar_cache_sesion(a_wish, d_w_sync)
                 st.session_state["aviso"] = f"Sincronización completada ({msg_c}; {msg_w})."
                 st.rerun()
             except GoogleSheetsError as e:
@@ -2347,6 +2350,7 @@ def render_caja_3d(
             if (!isJewelCase || !jewel12CmEnabled) {{
               frontMat.transparent = false;
               frontMat.depthWrite = true;
+              if (frontMat.map && frontMat.map !== defaultFrontTex) frontMat.map.dispose();
               const tex = new THREE.Texture(sourceImg);
               tex.anisotropy = maxAniso;
               tex.colorSpace = THREE.SRGBColorSpace;
@@ -2394,6 +2398,7 @@ def render_caja_3d(
 
             frontMat.transparent = true;
             frontMat.depthWrite = false;
+            if (frontMat.map && frontMat.map !== defaultFrontTex) frontMat.map.dispose();
             const tex = new THREE.CanvasTexture(c);
             tex.anisotropy = maxAniso;
             tex.colorSpace = THREE.SRGBColorSpace;
@@ -2441,6 +2446,9 @@ def render_caja_3d(
               spineLeftMat.map = rightEdgeTex;
               spineLeftMat.needsUpdate = true;
             }} else {{
+              if (backMat.map && backMat.map !== defaultBackTex && backMat.map !== currentBackTex) backMat.map.dispose();
+              if (spineRightMat.map && spineRightMat.map !== defaultSpineTex && spineRightMat.map !== currentBackTex) spineRightMat.map.dispose();
+              if (spineLeftMat.map && spineLeftMat.map !== defaultSpineTex && spineLeftMat.map !== currentBackTex) spineLeftMat.map.dispose();
               const fullBack = currentBackTex.clone();
               fullBack.anisotropy = maxAniso;
               fullBack.needsUpdate = true;
@@ -2497,6 +2505,7 @@ def render_caja_3d(
                 tex.anisotropy = maxAniso;
                 tex.colorSpace = THREE.SRGBColorSpace;
                 tex.needsUpdate = true;
+                if (currentBackTex && currentBackTex !== tex) currentBackTex.dispose();
                 currentBackTex = tex;
                 applyBackAndSpineMapping();
               }},
@@ -2506,6 +2515,9 @@ def render_caja_3d(
           }}
 
           function applyInteriorMapping() {{
+            if (interiorMat.map && interiorMat.map !== currentInteriorTex) interiorMat.map.dispose();
+            if (intSpineRightMat.map && intSpineRightMat.map !== currentInteriorTex) intSpineRightMat.map.dispose();
+            if (intSpineLeftMat.map && intSpineLeftMat.map !== currentInteriorTex) intSpineLeftMat.map.dispose();
             if (!currentInteriorTex) {{
               interiorMesh.visible = false;
               interiorMat.map = null;
@@ -2576,6 +2588,7 @@ def render_caja_3d(
                 tex.anisotropy = maxAniso;
                 tex.colorSpace = THREE.SRGBColorSpace;
                 tex.needsUpdate = true;
+                if (currentInteriorTex && currentInteriorTex !== tex) currentInteriorTex.dispose();
                 currentInteriorTex = tex;
                 applyInteriorMapping();
               }},
@@ -3944,10 +3957,11 @@ def aplicar_filtros_y_orden(df, columnas, clave, incluir_canciones=False, inclui
         ids_unicos = tuple(sorted({str(x).strip() for x in work["Discogs_ID"] if str(x).strip()}))
         mapa_tracks = {}
         if ids_unicos:
-            with ThreadPoolExecutor(max_workers=min(6, len(ids_unicos))) as pool:
-                for rid, cnt in zip(ids_unicos, pool.map(_contar_canciones_discogs, ids_unicos)):
-                    if cnt is not None:
-                        mapa_tracks[rid] = cnt
+            with st.spinner("Consultando número de canciones en Discogs..."):
+                with ThreadPoolExecutor(max_workers=min(6, len(ids_unicos))) as pool:
+                    for rid, cnt in zip(ids_unicos, pool.map(_contar_canciones_discogs, ids_unicos)):
+                        if cnt is not None:
+                            mapa_tracks[rid] = cnt
         work["_k"] = work["Discogs_ID"].apply(lambda x: mapa_tracks.get(str(x).strip()))
         return work.sort_values("_k", ascending=asc, na_position="last", kind="mergesort").drop(columns=["_k"])
     if sel_orden.startswith("Valor Discogs"):
@@ -4631,5 +4645,10 @@ with st.sidebar:
 # --- Mejora 3D (cd-v6_3_3_4): Bordes translúcidos de jewel case e imagen interior ---
 # Permite configurar opacidad/translucidez de los bordes del jewel case y una imagen interior
 # (booklet / bandeja / disco) visible al girar o a través de los bordes translúcidos.
+
+if st.session_state.get("aviso"):
+    st.success(st.session_state.pop("aviso"))
+if st.session_state.get("aviso_error"):
+    st.warning(st.session_state.pop("aviso_error"))
 
 PAGINAS[pagina]()
