@@ -2065,12 +2065,12 @@ def render_caja_3d(
         }}
         #wrap.pseudo-fs {{
           position: fixed !important;
-          inset: 14px !important;
-          width: calc(100vw - 28px) !important;
-          height: calc(100vh - 28px) !important;
+          inset: 0 !important;
+          width: 100vw !important;
+          height: 100vh !important;
           z-index: 999999 !important;
-          border-radius: 14px !important;
-          box-shadow: 0 20px 60px rgba(0, 0, 0, 0.75);
+          border-radius: 0 !important;
+          box-shadow: none;
         }}
         #wrap:fullscreen, #wrap:-webkit-full-screen {{
           width: 100vw;
@@ -3142,18 +3142,63 @@ def render_caja_3d(
             syncCameraDistance();
           }}
 
+          function isNativeFullscreen() {{
+            try {{
+              return Boolean(
+                document.fullscreenElement ||
+                document.webkitFullscreenElement ||
+                (window.parent && window.parent.document && (
+                  window.parent.document.fullscreenElement ||
+                  window.parent.document.webkitFullscreenElement
+                ))
+              );
+            }} catch (_) {{
+              return Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+            }}
+          }}
+
+          function syncParentIframeFs(active) {{
+            try {{
+              const frame = window.frameElement;
+              if (!frame) return;
+              if (active) {{
+                if (!frame.dataset.origStyle) {{
+                  frame.dataset.origStyle = frame.getAttribute("style") || "";
+                }}
+                frame.style.position = "fixed";
+                frame.style.inset = "0";
+                frame.style.width = "100vw";
+                frame.style.height = "100vh";
+                frame.style.maxWidth = "100vw";
+                frame.style.maxHeight = "100vh";
+                frame.style.zIndex = "999999";
+                frame.style.border = "none";
+                frame.style.background = "#0e1117";
+              }} else {{
+                if (frame.dataset.origStyle !== undefined) {{
+                  frame.setAttribute("style", frame.dataset.origStyle);
+                  delete frame.dataset.origStyle;
+                }} else {{
+                  frame.style.position = "";
+                  frame.style.inset = "";
+                  frame.style.width = "100%";
+                  frame.style.height = "280px";
+                  frame.style.zIndex = "";
+                }}
+              }}
+            }} catch (_) {{}}
+          }}
+
           function isAnyFullscreen() {{
-            return Boolean(
-              document.fullscreenElement ||
-              (window.parent && window.parent.document && window.parent.document.fullscreenElement) ||
-              pseudoFs
-            );
+            return isNativeFullscreen() || pseudoFs;
           }}
 
           function updateFsState() {{
             const fsActive = isAnyFullscreen();
             btnFullscreen.textContent = fsActive ? "✕ Salir completa" : "⛶ Pantalla completa";
             container.classList.toggle("is-fs", fsActive);
+            container.classList.toggle("pseudo-fs", pseudoFs);
+            syncParentIframeFs(pseudoFs);
             if (!fsActive) {{
               container.classList.remove("drawer-open");
               fsTabArrow.textContent = "◀";
@@ -3162,19 +3207,25 @@ def render_caja_3d(
           }}
 
           btnFullscreen.addEventListener("click", async () => {{
-            try {{
-              if (document.fullscreenElement) {{
-                await document.exitFullscreen();
-              }} else if (container.requestFullscreen) {{
-                await container.requestFullscreen();
-              }} else {{
-                pseudoFs = !pseudoFs;
-                container.classList.toggle("pseudo-fs", pseudoFs);
+            if (isAnyFullscreen()) {{
+              if (pseudoFs) {{
+                pseudoFs = false;
               }}
-            }} catch (_) {{
-              pseudoFs = !pseudoFs;
-              container.classList.toggle("pseudo-fs", pseudoFs);
+              if (isNativeFullscreen()) {{
+                try {{
+                  if (document.fullscreenElement) {{
+                    await document.exitFullscreen();
+                  }} else if (window.parent && window.parent.document && window.parent.document.fullscreenElement) {{
+                    await window.parent.document.exitFullscreen();
+                  }}
+                }} catch (_) {{}}
+              }}
+              updateFsState();
+              setTimeout(resizeRenderer, 60);
+              return;
             }}
+
+            pseudoFs = true;
             updateFsState();
             setTimeout(resizeRenderer, 60);
           }});
@@ -3351,6 +3402,8 @@ def render_caja_3d(
             setTimeout(() => {{ fsStatusMsg.textContent = ""; }}, 2800);
             updateFsState();
             setTimeout(resizeRenderer, 60);
+          }} else {{
+            syncParentIframeFs(false);
           }}
 
           function animate() {{
@@ -3654,6 +3707,8 @@ def mostrar_detalles(idx):
             payload_b = json.loads(raw_val)
             mantener = bool(payload_b.get("mantener_fs", True))
             if _aplicar_payload_3d(payload_b, mantener_fs=mantener):
+                if st.session_state.get("reabrir_ficha_idx") == idx:
+                    st.session_state.pop("reabrir_ficha_idx", None)
                 if desde_callback:
                     st.session_state[key_bridge_in] = ""
                 else:
