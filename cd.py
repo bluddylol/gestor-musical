@@ -688,6 +688,30 @@ def _aplicar_nav_ficha_desde_url():
 _aplicar_nav_ficha_desde_url()
 
 
+def _aplicar_cargar_ediciones_3d_desde_url():
+    """Activa la carga de todas las ediciones de Discogs para el visor 3D y reabre la ficha."""
+    raw = st.query_params.get("load_editions_3d")
+    if not raw:
+        return
+    try:
+        payload = json.loads(raw)
+        idx_p = int(payload.get("idx", -1))
+        if idx_p in df_col.index:
+            st.session_state[f"todas_ed_{idx_p}"] = True
+            st.session_state[f"fs_auto_open_{idx_p}"] = True
+            st.session_state["reabrir_ficha_idx"] = idx_p
+    except Exception:
+        pass
+    finally:
+        try:
+            del st.query_params["load_editions_3d"]
+        except Exception:
+            pass
+
+
+_aplicar_cargar_ediciones_3d_desde_url()
+
+
 def _aplicar_guardado_3d_desde_url():
     """Aplica cambios del editor 3D en pantalla completa enviados vía query_params."""
     raw = st.query_params.get("save_3d")
@@ -1934,6 +1958,8 @@ def render_caja_3d(
     reverso_orig_url="",
     galeria_imagenes=None,
     ediciones_galeria=None,
+    has_more_editions=False,
+    auto_open_fs=False,
 ):
     """Muestra un modelo 3D interactivo de la caja (jewel case / digipack / sleeve) giratoria con Three.js,
     con panel lateral derecho colapsable de edición 3D en pantalla completa."""
@@ -1995,6 +2021,8 @@ def render_caja_3d(
     cam_dist_val = max(2.2, min(8.0, float(cam_dist)))
     brillo_val = max(0.3, min(2.5, float(brillo)))
     giro_ini_js = "true" if giro_inicial else "false"
+    has_more_ed_js = "true" if has_more_editions else "false"
+    auto_open_fs_js = "true" if auto_open_fs else "false"
 
     html = f"""
     <!DOCTYPE html>
@@ -2395,6 +2423,7 @@ def render_caja_3d(
                   <span>💿 Edición del álbum (Discogs)</span>
                 </div>
                 <select id="selEdicionFs" class="ed-select"></select>
+                <button class="btn-secondary" id="btnLoadAllEdFs" type="button" style="display:none;margin-top:5px;">🌐 Cargar otras ediciones de Discogs</button>
               </div>
               <div class="gal-grid" id="galGrid"></div>
               <button class="btn-secondary" id="btnClearBack" type="button">🚫 Quitar imagen trasera</button>
@@ -2482,6 +2511,7 @@ def render_caja_3d(
           const secGaleria = document.getElementById("secGaleria");
           const wrapSelEdicion = document.getElementById("wrapSelEdicion");
           const selEdicionFs = document.getElementById("selEdicionFs");
+          const btnLoadAllEdFs = document.getElementById("btnLoadAllEdFs");
           const galGrid = document.getElementById("galGrid");
           const btnClearBack = document.getElementById("btnClearBack");
           const chkLomoOn = document.getElementById("chkLomoOn");
@@ -2512,6 +2542,8 @@ def render_caja_3d(
           const discoIdx = {disco_idx_val};
           const galleryItems = {galeria_safe};
           const galleryEditions = {ediciones_safe};
+          const hasMoreEditions = {has_more_ed_js};
+          const autoOpenFs = {auto_open_fs_js};
           let selectedEditionIdx = 0;
 
           let currentFrontRawUrl = {portada_orig_safe};
@@ -2812,19 +2844,54 @@ def render_caja_3d(
           }}
 
           function initEditionSelector() {{
-            if (!Array.isArray(galleryEditions) || galleryEditions.length === 0) {{
+            const hasEds = Array.isArray(galleryEditions) && galleryEditions.length > 0;
+            if (!hasEds && !hasMoreEditions) {{
               wrapSelEdicion.style.display = "none";
               return;
             }}
             wrapSelEdicion.style.display = "flex";
             selEdicionFs.innerHTML = "";
-            galleryEditions.forEach((ed, idxEd) => {{
-              const opt = document.createElement("option");
-              opt.value = String(idxEd);
-              opt.textContent = ed.etiqueta || `Edición #${{idxEd + 1}}`;
-              selEdicionFs.appendChild(opt);
+            if (hasEds) {{
+              selEdicionFs.style.display = "block";
+              galleryEditions.forEach((ed, idxEd) => {{
+                const opt = document.createElement("option");
+                opt.value = String(idxEd);
+                opt.textContent = ed.etiqueta || `Edición #${{idxEd + 1}}`;
+                selEdicionFs.appendChild(opt);
+              }});
+              selEdicionFs.value = String(selectedEditionIdx);
+            }} else {{
+              selEdicionFs.style.display = "none";
+            }}
+            if (btnLoadAllEdFs) {{
+              btnLoadAllEdFs.style.display = (hasMoreEditions && discoIdx >= 0) ? "block" : "none";
+            }}
+          }}
+
+          if (btnLoadAllEdFs) {{
+            btnLoadAllEdFs.addEventListener("click", async () => {{
+              if (discoIdx < 0) return;
+              btnLoadAllEdFs.disabled = true;
+              btnLoadAllEdFs.textContent = "⏳ Cargando otras ediciones...";
+              fsStatusMsg.textContent = "Consultando Discogs y descargando imágenes...";
+              try {{
+                if (document.fullscreenElement) {{
+                  await document.exitFullscreen();
+                }}
+              }} catch (_) {{}}
+              pseudoFs = false;
+              container.classList.remove("pseudo-fs", "is-fs", "drawer-open");
+              try {{
+                const targetWin = window.parent || window;
+                const u = new URL(targetWin.location.href);
+                u.searchParams.set("load_editions_3d", JSON.stringify({{ idx: discoIdx }}));
+                targetWin.location.href = u.toString();
+              }} catch (_) {{
+                btnLoadAllEdFs.disabled = false;
+                btnLoadAllEdFs.textContent = "🌐 Cargar otras ediciones de Discogs";
+                fsStatusMsg.textContent = "No se pudo recargar la vista.";
+              }}
             }});
-            selEdicionFs.value = String(selectedEditionIdx);
           }}
 
           selEdicionFs.addEventListener("change", () => {{
@@ -3194,6 +3261,16 @@ def render_caja_3d(
 
           window.addEventListener("resize", resizeRenderer);
 
+          if (autoOpenFs) {{
+            setTimeout(() => {{
+              pseudoFs = true;
+              container.classList.add("pseudo-fs");
+              updateFsState();
+              toggleDrawer(true);
+              setTimeout(resizeRenderer, 60);
+            }}, 80);
+          }}
+
           function animate() {{
             requestAnimationFrame(animate);
             if (spinning && !isDragging) {{
@@ -3412,6 +3489,8 @@ def mostrar_detalles(idx):
         if ediciones_fs:
             for im_fs in ediciones_fs[0].get("imagenes", []):
                 galeria_fs.append({"etiqueta": im_fs["etiqueta"], "url": im_fs["url"]})
+        hay_mas_ediciones_fs = not cargar_todas
+        auto_abrir_fs_ficha = bool(st.session_state.pop(f"fs_auto_open_{idx}", False))
 
         c_img, c_info = st.columns([1.25, 1.75])
         with c_img:
@@ -3435,6 +3514,8 @@ def mostrar_detalles(idx):
                 reverso_orig_url=st.session_state[key_3d_atras],
                 galeria_imagenes=galeria_fs,
                 ediciones_galeria=ediciones_fs,
+                has_more_editions=hay_mas_ediciones_fs,
+                auto_open_fs=auto_abrir_fs_ficha,
             )
             if st.button("🎨 Cambiar a carátula digital", key=f"dig_fix_{idx}", use_container_width=True):
                 nueva_portada = buscar_portada_digital(disco["Artista"], disco["Álbum"], tamano=1000)
@@ -3553,6 +3634,7 @@ def mostrar_detalles(idx):
                         reverso_orig_url=st.session_state[key_3d_atras],
                         galeria_imagenes=galeria_fs,
                         ediciones_galeria=ediciones_fs,
+                        has_more_editions=hay_mas_ediciones_fs,
                     )
 
                 with col_3d_ctrl:
