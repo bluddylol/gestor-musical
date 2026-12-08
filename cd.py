@@ -2075,10 +2075,10 @@ def render_caja_3d(
           border-radius: 0 !important;
           box-shadow: none;
         }}
-        #wrap:fullscreen, #wrap:-webkit-full-screen {{
-          width: 100vw;
-          height: 100vh;
-          border-radius: 0;
+        #wrap.native-fs, #wrap:fullscreen, #wrap:-webkit-full-screen {{
+          width: 100vw !important;
+          height: 100vh !important;
+          border-radius: 0 !important;
         }}
         #controls {{
           position: absolute;
@@ -3273,9 +3273,11 @@ def render_caja_3d(
           }}
 
           function updateFsState() {{
-            const fsActive = isAnyFullscreen();
+            const nativeFs = isNativeFullscreen();
+            const fsActive = nativeFs || pseudoFs;
             btnFullscreen.textContent = fsActive ? "✕ Salir completa" : "⛶ Pantalla completa";
             container.classList.toggle("is-fs", fsActive);
+            container.classList.toggle("native-fs", nativeFs);
             container.classList.toggle("pseudo-fs", pseudoFs);
             syncParentIframeFs(pseudoFs);
             if (!fsActive) {{
@@ -3283,6 +3285,7 @@ def render_caja_3d(
               fsTabArrow.textContent = "◀";
             }}
             resizeRenderer();
+            requestAnimationFrame(resizeRenderer);
           }}
 
           btnFullscreen.addEventListener("click", async () => {{
@@ -3293,6 +3296,7 @@ def render_caja_3d(
               }}
               updateFsState();
               setTimeout(resizeRenderer, 60);
+              setTimeout(resizeRenderer, 250);
               return;
             }}
 
@@ -3300,6 +3304,7 @@ def render_caja_3d(
             pseudoFs = !enteredReal;
             updateFsState();
             setTimeout(resizeRenderer, 80);
+            setTimeout(resizeRenderer, 250);
           }});
 
           function onAnyFullscreenChange() {{
@@ -3308,6 +3313,7 @@ def render_caja_3d(
             }}
             updateFsState();
             setTimeout(resizeRenderer, 60);
+            setTimeout(resizeRenderer, 250);
           }}
 
           document.addEventListener("fullscreenchange", onAnyFullscreenChange);
