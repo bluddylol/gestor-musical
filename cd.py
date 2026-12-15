@@ -1481,8 +1481,22 @@ def precargar_imagenes(urls, max_workers=6):
         list(pool.map(lambda u: _descargar_data_uri(u, cache), pendientes))
 
 
+def _es_vinilo(formato):
+    """Misma regla que usa el visor 3D (isVinyl) para decidir si el disco es un vinilo."""
+    f = str(formato or "").lower()
+    return bool(
+        "vinyl" in f or "vinilo" in f or re.search(r"\blp\b", f)
+        or '12"' in f or '10"' in f or '7"' in f
+    )
+
+
+def _formato_busqueda_discogs(formato):
+    return "Vinyl" if _es_vinilo(formato) else "CD"
+
+
 @st.cache_data(ttl=86400, persist="disk", show_spinner=False)
-def buscar_versiones_cd_discogs(artista, album, discogs_id=""):
+def buscar_versiones_cd_discogs(artista, album, discogs_id="", formato=""):
+    """Versiones del álbum en Discogs. Pese al nombre, busca en el formato del disco (CD o vinilo)."""
     versiones = []
     vistos = set()
 
@@ -1521,7 +1535,7 @@ def buscar_versiones_cd_discogs(artista, album, discogs_id=""):
         try:
             res_cd = discogs_get(
                 "/database/search",
-                {"type": "release", "format": "CD", "q": q, "per_page": 15},
+                {"type": "release", "format": _formato_busqueda_discogs(formato), "q": q, "per_page": 15},
             ).get("results", [])
             for r in res_cd:
                 rid = r.get("id")
@@ -1571,6 +1585,7 @@ def construir_ediciones_galeria_3d(disco, portada_guardada, solo_guardada=False)
             artista=disco.get("Artista", ""),
             album=disco.get("Álbum", ""),
             discogs_id=d_id_guardado,
+            formato=disco.get("Formato", ""),
         )
         if len(versiones) > 1:
             with ThreadPoolExecutor(max_workers=4) as pool:
@@ -2175,6 +2190,7 @@ def render_caja_3d(
           renderer.setSize(Math.max(container.clientWidth, 1), Math.max(container.clientHeight, 1));
           renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
           container.insertBefore(renderer.domElement, container.firstChild);
+          const maxAniso = renderer.capabilities.getMaxAnisotropy();
 
           const ambient = new THREE.AmbientLight(0xffffff, 1.18 * brightnessMult);
           scene.add(ambient);
@@ -2195,7 +2211,7 @@ def render_caja_3d(
           const caseGroup = new THREE.Group();
           scene.add(caseGroup);
 
-          const isVinyl = fmtText.includes("vinyl") || fmtText.includes("vinilo") || /\blp\b/.test(fmtText) || fmtText.includes('12"') || fmtText.includes('10"') || fmtText.includes('7"');
+          const isVinyl = fmtText.includes("vinyl") || fmtText.includes("vinilo") || /\\blp\\b/.test(fmtText) || fmtText.includes('12"') || fmtText.includes('10"') || fmtText.includes('7"');
           const isCardboard = isVinyl || ["digipak", "digipack", "slipcase", "gatefold", "cardboard", "paper sleeve", "papersleeve"]
             .some((k) => fmtText.includes(k));
           const isJewelCase = !isCardboard;
@@ -2204,11 +2220,15 @@ def render_caja_3d(
           const wMm = isVinyl ? 315.0 : 142.0;
           const hMm = isVinyl ? 315.0 : 125.0;
           const dMm = isVinyl ? 5.5 : (10.0 * {escala_lomo_val});
-          const baseWidth = isVinyl ? 2.02 : 2.35;
+          // Vinilo: funda + disco asomando miden ~1,44 veces el ancho de la funda; 1,64 deja el conjunto
+          // con el mismo ancho total que un CD (2,35) y entra completo en el encuadre por defecto.
+          const baseWidth = isVinyl ? 1.64 : 2.35;
           const w = baseWidth;
           const h = baseWidth * (hMm / wMm);
           const d = baseWidth * (dMm / wMm);
-          const sleeveOffsetX = isVinyl ? -w * 0.16 : 0;
+          // Con el disco asomando 0,46w desde el centro de la funda y radio 0,475w, el conjunto ocupa
+          // [s - 0,5w, s + 0,935w]; con s = -0,2175w queda centrado en el pivote de giro (x = 0).
+          const sleeveOffsetX = isVinyl ? -w * 0.2175 : 0;
 
           const LEFT_FRAC = 1.7 / 14.2;
           const UTIL_FRAC = 12.0 / 14.2;
@@ -2451,7 +2471,6 @@ def render_caja_3d(
           }}
           applyBorderOpacity(borderOpacityCfg);
 
-          const maxAniso = renderer.capabilities.getMaxAnisotropy();
           const texLoader = new THREE.TextureLoader();
           texLoader.setCrossOrigin("anonymous");
 
@@ -3873,11 +3892,12 @@ def mostrar_detalles(disco_id):
                         artista=disco.get("Artista", ""),
                         album=disco.get("Álbum", ""),
                         discogs_id=disco.get("Discogs_ID", ""),
+                        formato=disco.get("Formato", ""),
                     )
                     imagenes_ver = []
                     if versiones_cd:
                         idx_ver_sel = st.selectbox(
-                            "💿 Versión en CD (Discogs)",
+                            f"💿 Versión en {'vinilo' if _es_vinilo(disco.get('Formato', '')) else 'CD'} (Discogs)",
                             range(len(versiones_cd)),
                             format_func=lambda k: versiones_cd[k]["etiqueta"],
                             key=f"ver_cd_3d_{disco_id}",
