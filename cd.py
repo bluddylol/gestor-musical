@@ -2195,19 +2195,20 @@ def render_caja_3d(
           const caseGroup = new THREE.Group();
           scene.add(caseGroup);
 
-          const isVinyl = fmtText.includes("lp") || fmtText.includes("vinyl") || fmtText.includes("vinilo");
+          const isVinyl = fmtText.includes("vinyl") || fmtText.includes("vinilo") || /\blp\b/.test(fmtText) || fmtText.includes('12"') || fmtText.includes('10"') || fmtText.includes('7"');
           const isCardboard = isVinyl || ["digipak", "digipack", "slipcase", "gatefold", "cardboard", "paper sleeve", "papersleeve"]
             .some((k) => fmtText.includes(k));
           const isJewelCase = !isCardboard;
 
-          // Dimensiones físicas en mm: CD jewel case estándar = 142 x 125 x 10 mm
+          // Dimensiones físicas en mm: CD jewel case estándar = 142 x 125 x 10 mm | Vinilo LP = 315 x 315 mm
           const wMm = isVinyl ? 315.0 : 142.0;
           const hMm = isVinyl ? 315.0 : 125.0;
-          const dMm = (isVinyl ? 5.0 : 10.0) * {escala_lomo_val};
-          const baseWidth = 2.35;
+          const dMm = isVinyl ? 5.5 : (10.0 * {escala_lomo_val});
+          const baseWidth = isVinyl ? 2.02 : 2.35;
           const w = baseWidth;
           const h = baseWidth * (hMm / wMm);
           const d = baseWidth * (dMm / wMm);
+          const sleeveOffsetX = isVinyl ? -w * 0.16 : 0;
 
           const LEFT_FRAC = 1.7 / 14.2;
           const UTIL_FRAC = 12.0 / 14.2;
@@ -2286,11 +2287,92 @@ def render_caja_3d(
             metalness: isCardboard ? 0.0 : 0.12,
           }});
 
+          const pocketMat = isVinyl
+            ? new THREE.MeshStandardMaterial({{ color: 0x090b10, roughness: 0.95, metalness: 0.0 }})
+            : spineRightMat;
           const boxGeom = new THREE.BoxGeometry(w, h, d);
-          const materials = [spineRightMat, spineLeftMat, edgeMat, edgeMat, frontMat, backMat];
+          const materials = [pocketMat, spineLeftMat, edgeMat, edgeMat, frontMat, backMat];
           const boxMesh = new THREE.Mesh(boxGeom, materials);
+          boxMesh.position.x = sleeveOffsetX;
           boxMesh.renderOrder = 2;
           caseGroup.add(boxMesh);
+
+          if (isVinyl) {{
+            function makeVinylTex(title, artist) {{
+              const c = document.createElement("canvas");
+              c.width = 1024;
+              c.height = 1024;
+              const ctx = c.getContext("2d");
+              const cx = 512, cy = 512;
+
+              ctx.fillStyle = "#0b0c10";
+              ctx.fillRect(0, 0, 1024, 1024);
+
+              for (let r = 185; r < 504; r += 3) {{
+                ctx.beginPath();
+                ctx.arc(cx, cy, r, 0, Math.PI * 2);
+                ctx.strokeStyle = (r % 18 === 0) ? "rgba(255,255,255,0.12)" : ((r % 6 === 0) ? "rgba(255,255,255,0.045)" : "rgba(0,0,0,0.45)");
+                ctx.lineWidth = (r % 18 === 0) ? 2.2 : 1.1;
+                ctx.stroke();
+              }}
+
+              // Etiqueta central del vinilo
+              const lblGrad = ctx.createRadialGradient(cx, cy, 18, cx, cy, 170);
+              lblGrad.addColorStop(0, "#b91c1c");
+              lblGrad.addColorStop(1, "#7f1d1d");
+              ctx.beginPath();
+              ctx.arc(cx, cy, 170, 0, Math.PI * 2);
+              ctx.fillStyle = lblGrad;
+              ctx.fill();
+              ctx.strokeStyle = "rgba(254, 240, 138, 0.45)";
+              ctx.lineWidth = 4;
+              ctx.stroke();
+
+              ctx.fillStyle = "#fef3c7";
+              ctx.font = "bold 24px sans-serif";
+              ctx.textAlign = "center";
+              ctx.fillText(String(artist || "").slice(0, 20).toUpperCase(), cx, cy - 72);
+              ctx.fillStyle = "#ffffff";
+              ctx.font = "bold 28px sans-serif";
+              ctx.fillText(String(title || "").slice(0, 20), cx, cy - 36);
+              ctx.fillStyle = "rgba(254, 243, 199, 0.8)";
+              ctx.font = "18px sans-serif";
+              ctx.fillText("33 1/3 RPM · LP", cx, cy + 92);
+
+              // Orificio central
+              ctx.beginPath();
+              ctx.arc(cx, cy, 18, 0, Math.PI * 2);
+              ctx.fillStyle = "#0f172a";
+              ctx.fill();
+
+              const tex = new THREE.CanvasTexture(c);
+              tex.anisotropy = maxAniso;
+              tex.colorSpace = THREE.SRGBColorSpace;
+              return tex;
+            }}
+
+            const vinylR = h * 0.475;
+            const vinylThick = Math.max(0.012, d * 0.36);
+            const vinylTex = makeVinylTex(albumTitle, artistName);
+            const vinylFaceMat = new THREE.MeshPhysicalMaterial({{
+              map: vinylTex,
+              roughness: 0.24,
+              metalness: 0.18,
+              clearcoat: 0.85,
+              clearcoatRoughness: 0.14,
+            }});
+            const vinylRimMat = new THREE.MeshStandardMaterial({{
+              color: 0x0b0c10,
+              roughness: 0.3,
+              metalness: 0.2,
+            }});
+            const vinylGeom = new THREE.CylinderGeometry(vinylR, vinylR, vinylThick, 72);
+            const vinylMesh = new THREE.Mesh(vinylGeom, [vinylRimMat, vinylFaceMat, vinylFaceMat]);
+            vinylMesh.rotation.x = Math.PI / 2;
+            vinylMesh.position.set(sleeveOffsetX + w * 0.46, 0, 0);
+            vinylMesh.renderOrder = 1;
+            caseGroup.add(vinylMesh);
+          }}
 
           // Capa interior (reverso del inlay trasero: bandeja + ambos lomos interiores)
           const interiorMat = new THREE.MeshStandardMaterial({{
@@ -2302,7 +2384,7 @@ def render_caja_3d(
           const intDepth = Math.max(0.006, d * 0.03);
           const interiorGeom = new THREE.BoxGeometry(w * 0.996, h * 0.992, intDepth);
           const interiorMesh = new THREE.Mesh(interiorGeom, interiorMat);
-          interiorMesh.position.set(0, 0, -d * 0.5 + intDepth * 0.5 + 0.002);
+          interiorMesh.position.set(sleeveOffsetX, 0, -d * 0.5 + intDepth * 0.5 + 0.002);
           interiorMesh.renderOrder = 1;
           interiorMesh.visible = false;
           caseGroup.add(interiorMesh);
@@ -2322,13 +2404,13 @@ def render_caja_3d(
           }});
           const intSpineGeom = new THREE.BoxGeometry(intSpineThickness, h * 0.992, d * 0.96);
           const intSpineRightMesh = new THREE.Mesh(intSpineGeom, intSpineRightMat);
-          intSpineRightMesh.position.set(w * 0.5 - intSpineThickness * 0.5 - 0.002, 0, 0);
+          intSpineRightMesh.position.set(sleeveOffsetX + w * 0.5 - intSpineThickness * 0.5 - 0.002, 0, 0);
           intSpineRightMesh.renderOrder = 1;
           intSpineRightMesh.visible = false;
           caseGroup.add(intSpineRightMesh);
 
           const intSpineLeftMesh = new THREE.Mesh(intSpineGeom, intSpineLeftMat);
-          intSpineLeftMesh.position.set(-w * 0.5 + intSpineThickness * 0.5 + 0.002, 0, 0);
+          intSpineLeftMesh.position.set(sleeveOffsetX - w * 0.5 + intSpineThickness * 0.5 + 0.002, 0, 0);
           intSpineLeftMesh.renderOrder = 1;
           intSpineLeftMesh.visible = false;
           caseGroup.add(intSpineLeftMesh);
@@ -3561,9 +3643,9 @@ def mostrar_detalles(disco_id):
                 f".st-key-{key_bridge_in}{{{_css_oculto}}}"
                 f".st-key-{key_ed_bridge_in}{{{_css_oculto}}}"
                 f"[data-testid=\"stElementContainer\"]:has(input[aria-label=\"save3d_bridge_{disco_id}\"]){{{_css_oculto}}}"
-                f".element-container:has(input[aria-label=\"save3d_bridge_{idx}\"]){{{_css_oculto}}}"
+                f".element-container:has(input[aria-label=\"save3d_bridge_{disco_id}\"]){{{_css_oculto}}}"
                 f"[data-testid=\"stElementContainer\"]:has(input[aria-label=\"loaded3d_bridge_{disco_id}\"]){{{_css_oculto}}}"
-                f".element-container:has(input[aria-label=\"loaded3d_bridge_{idx}\"]){{{_css_oculto}}}"
+                f".element-container:has(input[aria-label=\"loaded3d_bridge_{disco_id}\"]){{{_css_oculto}}}"
                 f"[data-testid=\"stElementContainer\"]:has(.save3d-status){{{_css_oculto}}}"
                 f".element-container:has(.save3d-status){{{_css_oculto}}}"
                 f"[data-testid=\"stElementContainer\"]:has(.loaded3d-status){{{_css_oculto}}}"
@@ -3576,14 +3658,14 @@ def mostrar_detalles(disco_id):
                 unsafe_allow_html=True,
             )
             st.text_input(
-                f"save3d_bridge_{idx}",
+                f"save3d_bridge_{disco_id}",
                 key=key_bridge_in,
                 label_visibility="collapsed",
                 on_change=_guardar_payload_3d_desde_puente,
                 args=(disco_id,),
             )
             st.text_input(
-                f"loaded3d_bridge_{idx}",
+                f"loaded3d_bridge_{disco_id}",
                 key=key_ed_bridge_in,
                 label_visibility="collapsed",
                 on_change=_cargar_ediciones_3d_desde_puente,
@@ -3675,8 +3757,86 @@ def mostrar_detalles(disco_id):
             st.caption("Este disco no está enlazado a Discogs.")
 
     with tab_editar:
-        if not st.toggle("🎛️ Abrir editor (modelo 3D, datos y búsqueda de carátulas)", key=f"abrir_editor_{disco_id}"):
-            st.caption("El editor se carga bajo demanda para que la ficha abra rápido. Actívalo para editar.")
+        key_q_portada = f"q_portada_{disco_id}"
+        key_res_portada = f"res_portada_{disco_id}"
+        key_ed_portada = f"ed_Portada_{disco_id}"
+        if key_ed_portada not in st.session_state:
+            st.session_state[key_ed_portada] = "" if pd.isna(disco["Portada"]) else str(disco["Portada"])
+
+        def _disparar_busqueda_portada(k_q=key_q_portada, k_res=key_res_portada, d_id=disco.get("Discogs_ID", "")):
+            q_val = st.session_state.get(k_q, "")
+            st.session_state[k_res] = buscar_opciones_portada_edicion(q_val, d_id)
+
+        st.markdown("#### 🖼️ Carátula de la colección")
+        c_prev_p, c_ctrl_p = st.columns([1, 3], vertical_alignment="center")
+        with c_prev_p:
+            if st.session_state[key_ed_portada]:
+                st.image(st.session_state[key_ed_portada], use_container_width=True)
+            else:
+                st.info("💿 Sin portada")
+        with c_ctrl_p:
+            c_busq_p, c_btn_p = st.columns([3, 1.2], vertical_alignment="bottom")
+            with c_busq_p:
+                st.text_input(
+                    "Buscar carátula por artista / álbum (Enter para buscar)",
+                    value=f"{disco['Artista']} {disco['Álbum']}".strip(),
+                    key=key_q_portada,
+                    on_change=_disparar_busqueda_portada,
+                )
+            with c_btn_p:
+                if st.button("🔍 Buscar", key=f"btn_busq_portada_{disco_id}", use_container_width=True):
+                    with st.spinner("Buscando carátulas..."):
+                        _disparar_busqueda_portada()
+            c_url_p, c_save_url = st.columns([3, 1.2], vertical_alignment="bottom")
+            with c_url_p:
+                url_directa_p = st.text_input(
+                    "O pega una URL directa de portada",
+                    value=st.session_state[key_ed_portada],
+                    key=f"url_directa_portada_{disco_id}",
+                    placeholder="https://...",
+                )
+            with c_save_url:
+                if st.button("💾 Guardar URL", key=f"btn_save_url_p_{disco_id}", use_container_width=True):
+                    url_limpia_p = _limpiar_url_imagen(url_directa_p)
+                    if url_directa_p.strip() and not url_limpia_p:
+                        st.warning("La URL debe comenzar con http://, https:// o data:image/.")
+                    else:
+                        idx_u = _indice_por_id(df_col, disco_id)
+                        if idx_u is not None:
+                            df_col.loc[idx_u, "Portada"] = url_limpia_p
+                            if url_limpia_p:
+                                df_col.loc[idx_u, "Portada_3D_Frente"] = url_limpia_p
+                                st.session_state[key_3d_frente] = url_limpia_p
+                            guardar_csv(df_col, ARCHIVO_COLECCION)
+                            st.session_state[key_ed_portada] = url_limpia_p
+                            st.session_state[key_3d_guardado] = "Carátula de la colección actualizada."
+                            _refrescar_dialogo(disco_id)
+
+        candidatas = st.session_state.get(key_res_portada)
+        if candidatas is not None:
+            if not candidatas:
+                st.info("No se encontraron imágenes para esa búsqueda.")
+            else:
+                cols_p = st.columns(4)
+                for i_img, cand in enumerate(candidatas[:12]):
+                    with cols_p[i_img % 4]:
+                        st.image(cand["url"], use_container_width=True)
+                        st.caption(cand["etiqueta"])
+                        es_actual = st.session_state.get(key_ed_portada, "") == cand["url"]
+                        if st.button("✅ Elegida" if es_actual else "Elegir", key=f"sel_cand_{disco_id}_{i_img}", use_container_width=True):
+                            idx_c = _indice_por_id(df_col, disco_id)
+                            if idx_c is not None:
+                                df_col.loc[idx_c, "Portada"] = cand["url"]
+                                df_col.loc[idx_c, "Portada_3D_Frente"] = cand["url"]
+                                guardar_csv(df_col, ARCHIVO_COLECCION)
+                                st.session_state[key_ed_portada] = cand["url"]
+                                st.session_state[key_3d_frente] = cand["url"]
+                                st.session_state[key_3d_guardado] = f"Carátula actualizada ({cand['etiqueta']})."
+                                _refrescar_dialogo(disco_id)
+
+        st.divider()
+        if not st.toggle("🎛️ Abrir editor avanzado (modelo 3D, metadatos y eliminación)", key=f"abrir_editor_{disco_id}"):
+            st.caption("Actívalo para editar el modelo 3D, los datos del disco o eliminarlo.")
         else:
             st.markdown("#### 🎛️ Modelo 3D: portada, trasera, interior y bordes")
             with st.container(border=True):
@@ -3824,49 +3984,7 @@ def mostrar_detalles(disco_id):
                         _guardar_estado_3d()
                         st.rerun()
 
-            st.divider()
-            st.markdown("#### 🖼️ Buscar y elegir carátula")
-            key_q_portada = f"q_portada_{disco_id}"
-            key_res_portada = f"res_portada_{disco_id}"
-            key_ed_portada = f"ed_Portada_{disco_id}"
-            if key_ed_portada not in st.session_state:
-                st.session_state[key_ed_portada] = "" if pd.isna(disco["Portada"]) else str(disco["Portada"])
 
-            def _disparar_busqueda_portada(k_q=key_q_portada, k_res=key_res_portada, d_id=disco.get("Discogs_ID", "")):
-                q_val = st.session_state.get(k_q, "")
-                st.session_state[k_res] = buscar_opciones_portada_edicion(q_val, d_id)
-
-            c_busq_p, c_btn_p = st.columns([3, 1])
-            with c_busq_p:
-                st.text_input("Buscar carátula por artista / álbum (presiona Enter para buscar)", value=f"{disco['Artista']} {disco['Álbum']}".strip(), key=key_q_portada, on_change=_disparar_busqueda_portada)
-            with c_btn_p:
-                st.write("")
-                st.write("")
-                if st.button("🔍 Buscar imágenes", key=f"btn_busq_portada_{disco_id}", use_container_width=True):
-                    with st.spinner("Buscando carátulas..."):
-                        _disparar_busqueda_portada()
-
-            candidatas = st.session_state.get(key_res_portada)
-            if candidatas is not None:
-                if not candidatas:
-                    st.info("No se encontraron imágenes para esa búsqueda.")
-                else:
-                    cols_p = st.columns(4)
-                    for i_img, cand in enumerate(candidatas[:12]):
-                        with cols_p[i_img % 4]:
-                            st.image(cand["url"], use_container_width=True)
-                            st.caption(cand["etiqueta"])
-                            es_actual = st.session_state.get(key_ed_portada, "") == cand["url"]
-                            if st.button("✅ Elegida" if es_actual else "Elegir", key=f"sel_cand_{disco_id}_{i_img}", use_container_width=True):
-                                idx_c = _indice_por_id(df_col, disco_id)
-                                if idx_c is not None:
-                                    df_col.loc[idx_c, "Portada"] = cand["url"]
-                                    df_col.loc[idx_c, "Portada_3D_Frente"] = cand["url"]
-                                    guardar_csv(df_col, ARCHIVO_COLECCION)
-                                    st.session_state[key_ed_portada] = cand["url"]
-                                    st.session_state[key_3d_frente] = cand["url"]
-                                    st.session_state[key_3d_guardado] = f"Carátula actualizada ({cand['etiqueta']})."
-                                    _refrescar_dialogo(disco_id)
 
             st.divider()
             with st.form(f"form_editar_{disco_id}"):
