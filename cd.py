@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from urllib.parse import quote_plus
@@ -50,13 +51,13 @@ if not DISCOGS_TOKEN:
 ARCHIVO_COLECCION = "mi_coleccion.csv"
 ARCHIVO_WISHLIST = "mi_wishlist.csv"
 
-COLS_COLECCION = ["Artista", "Álbum", "Formato", "Año", "País/Edición", "Portada", "Valor_Est_USD",
+COLS_COLECCION = ["ID", "Artista", "Álbum", "Formato", "Año", "País/Edición", "Portada", "Valor_Est_USD",
                   "Discogs_ID", "Sello", "N_Catalogo", "Codigo_Barras", "Estado_Disco", "Estado_Portada",
                   "Precio_Pagado_USD", "Lugar_Compra", "Fecha_Compra", "Notas", "Mi_Matriz",
                   "Portada_3D_Frente", "Portada_3D_Atras", "Portada_3D_Interior", "Lomo_3D_Activo",
                   "Lomo_3D_Pct", "Borde_3D_Opacidad", "Vel_3D", "Ang_Y_3D", "Ang_X_3D", "Zoom_3D",
                   "Brillo_3D", "Giro_Ini_3D"]
-COLS_WISHLIST = ["Artista", "Álbum", "Formato_Deseado", "Año_Lanzamiento", "Portada", "Notas", "Discogs_ID"]
+COLS_WISHLIST = ["ID", "Artista", "Álbum", "Formato_Deseado", "Año_Lanzamiento", "Portada", "Notas", "Discogs_ID"]
 COLS_NUMERICAS = ["Valor_Est_USD", "Precio_Pagado_USD"]
 COLS_ESTADO = ["Estado_Disco", "Estado_Portada"]
 ESCALA_GROSOR_LOMO = 3 / 5  # grosor de la caja 3D respecto al original (0.5 = mitad, 0.6 = 3/5, 1 = como antes)
@@ -217,8 +218,6 @@ def guardar_csv(df, archivo, sincronizar_sheets=True):
         elif archivo == ARCHIVO_COLECCION:
             escribir_pestana_sheets(df, tab_col, COLS_COLECCION)
             _marcar_sync(tab_col)
-    except GoogleSheetsError as e:
-        st.session_state["aviso_error"] = f"Guardado en local, pero falló Google Sheets: {e}"
     except Exception as e:
         st.session_state["aviso_error"] = f"Guardado en local, pero falló Google Sheets: {e}"
 
@@ -242,7 +241,18 @@ def a_numero(valor):
 
 
 def agregar_fila(df, archivo, fila):
-    guardar_csv(pd.concat([df, pd.DataFrame([fila])], ignore_index=True), archivo)
+    fila_con_id = dict(fila)
+    if "ID" in df.columns and not str(fila_con_id.get("ID", "") or "").strip():
+        fila_con_id["ID"] = str(uuid.uuid4())
+    guardar_csv(pd.concat([df, pd.DataFrame([fila_con_id])], ignore_index=True), archivo)
+
+
+def _indice_por_id(df, item_id):
+    target = str(item_id or "").strip()
+    if not target or df is None or df.empty or "ID" not in df.columns:
+        return None
+    coinc = df.index[df["ID"].astype(str) == target]
+    return int(coinc[0]) if len(coinc) > 0 else None
 
 
 ARCHIVO_META_SYNC = ".gsheet_sync_meta.json"
@@ -371,6 +381,27 @@ def _normalizar_df_sheets(df, columnas):
             if col not in out.columns:
                 out[col] = ""
         out = out[columnas]
+
+    if "ID" in out.columns and not out.empty:
+        vistos_ids = set()
+        conteo_semillas = {}
+        nuevos_ids = []
+        for _, fila_n in out.iterrows():
+            s = str(fila_n.get("ID", "") or "").strip()
+            if not s or s.lower() == "nan" or s in vistos_ids:
+                base = "|".join(
+                    str(fila_n.get(c, "") or "").strip()
+                    for c in ("Artista", "Álbum", "Discogs_ID", "Año", "Año_Lanzamiento", "N_Catalogo")
+                    if c in out.columns
+                )
+                occ = conteo_semillas.get(base, 0)
+                conteo_semillas[base] = occ + 1
+                s = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{base}|{occ}")) if base.strip("|") else str(uuid.uuid4())
+                while s in vistos_ids:
+                    s = str(uuid.uuid4())
+            vistos_ids.add(s)
+            nuevos_ids.append(s)
+        out["ID"] = nuevos_ids
 
     for col in ("Año", "Año_Lanzamiento", "Discogs_ID"):
         if col in out.columns:
@@ -633,16 +664,17 @@ def _aplicar_nav_ficha_desde_url():
         return
     try:
         payload = json.loads(raw_nav)
-        idx_actual = int(payload.get("idx", -1))
+        id_actual = str(payload.get("id", "") or "").strip()
         delta = int(payload.get("delta", 0))
-        orden_vis = st.session_state.get("orden_coleccion_visible") or list(df_col.index)
-        orden_vis = [int(i) for i in orden_vis if int(i) in df_col.index]
-        if orden_vis and idx_actual in orden_vis and delta in (-1, 1):
-            pos = orden_vis.index(idx_actual)
+        ids_validos = set(df_col["ID"].astype(str)) if "ID" in df_col.columns else set()
+        orden_vis = st.session_state.get("orden_coleccion_visible") or (list(df_col["ID"].astype(str)) if "ID" in df_col.columns else [])
+        orden_vis = [str(i) for i in orden_vis if str(i) in ids_validos]
+        if orden_vis and id_actual in orden_vis and delta in (-1, 1):
+            pos = orden_vis.index(id_actual)
             nuevo_pos = (pos + delta) % len(orden_vis)
-            st.session_state["reabrir_ficha_idx"] = orden_vis[nuevo_pos]
-        elif idx_actual in df_col.index:
-            st.session_state["reabrir_ficha_idx"] = idx_actual
+            st.session_state["reabrir_ficha_id"] = orden_vis[nuevo_pos]
+        elif id_actual in ids_validos:
+            st.session_state["reabrir_ficha_id"] = id_actual
     except Exception:
         pass
     finally:
@@ -655,8 +687,8 @@ def _aplicar_nav_ficha_desde_url():
 _aplicar_nav_ficha_desde_url()
 
 
-def _cargar_ediciones_3d_desde_puente(idx_widget):
-    key_in = f"loaded3d_bridge_in_{idx_widget}"
+def _cargar_ediciones_3d_desde_puente(disco_id):
+    key_in = f"loaded3d_bridge_in_{disco_id}"
     raw = str(st.session_state.get(key_in, "") or "").strip()
     if not raw:
         return
@@ -665,12 +697,13 @@ def _cargar_ediciones_3d_desde_puente(idx_widget):
     try:
         payload = json.loads(raw)
         ts = str(payload.get("ts", ""))
-        if idx_widget not in df_col.index:
-            st.session_state[f"loaded3d_status_{idx_widget}"] = {
+        idx_ed = _indice_por_id(df_col, disco_id)
+        if idx_ed is None:
+            st.session_state[f"loaded3d_status_{disco_id}"] = {
                 "ts": ts, "ok": False, "msg": "Este disco ya no está disponible.",
             }
             return
-        disco_ed = df_col.loc[idx_widget]
+        disco_ed = df_col.loc[idx_ed]
         portada_ed = str(disco_ed.get("Portada", "") or "").strip()
         ediciones = construir_ediciones_galeria_3d(disco_ed, portada_ed, solo_guardada=False)
         img_store_ed = {}
@@ -687,22 +720,23 @@ def _cargar_ediciones_3d_desde_puente(idx_widget):
                 **{k: v for k, v in ed.items() if k != "imagenes"},
                 "imagenes": imgs_ed,
             })
-        st.session_state[f"_3d_ed_pend_{idx_widget}"] = {
+        st.session_state[f"_3d_ed_pend_{disco_id}"] = {
             "todas_ed": True,
             "ediciones": ediciones_limpias,
             "img_store": img_store_ed,
         }
-        st.session_state[f"_3d_skip_{idx_widget}"] = True
-        st.session_state[f"loaded3d_status_{idx_widget}"] = {"ts": ts, "ok": True, "msg": ""}
+        st.session_state[f"_3d_skip_{disco_id}"] = True
+        st.session_state[f"loaded3d_status_{disco_id}"] = {"ts": ts, "ok": True, "msg": ""}
     except Exception as e:
-        st.session_state[f"loaded3d_status_{idx_widget}"] = {
+        st.session_state[f"loaded3d_status_{disco_id}"] = {
             "ts": ts, "ok": False, "msg": f"No se pudieron cargar las ediciones: {e}",
         }
 
 
 def _aplicar_payload_3d(payload, diferir=False):
-    idx_p = int(payload.get("idx", -1))
-    if idx_p not in df_col.index:
+    disco_id_p = str(payload.get("id", "") or "").strip()
+    idx_p = _indice_por_id(df_col, disco_id_p)
+    if idx_p is None:
         return False, "Este disco ya no está disponible en la colección."
     frente_u = _limpiar_url_imagen(payload.get("frente_url", ""))
     atras_u = _limpiar_url_imagen(payload.get("atras_url", ""))
@@ -720,43 +754,43 @@ def _aplicar_payload_3d(payload, diferir=False):
     valores = {}
     if frente_u:
         df_col.loc[idx_p, "Portada_3D_Frente"] = frente_u
-        valores[f"3d_frente_url_{idx_p}"] = frente_u
+        valores[f"3d_frente_url_{disco_id_p}"] = frente_u
     df_col.loc[idx_p, "Portada_3D_Atras"] = atras_u if atras_u else "__NONE__"
-    valores[f"3d_atras_url_{idx_p}"] = atras_u
+    valores[f"3d_atras_url_{disco_id_p}"] = atras_u
     df_col.loc[idx_p, "Portada_3D_Interior"] = interior_u if interior_u else "__NONE__"
-    valores[f"3d_interior_url_{idx_p}"] = interior_u
+    valores[f"3d_interior_url_{disco_id_p}"] = interior_u
     df_col.loc[idx_p, "Borde_3D_Opacidad"] = str(round(borde_op, 2))
-    valores[f"3d_borde_op_{idx_p}"] = round(borde_op, 2)
+    valores[f"3d_borde_op_{disco_id_p}"] = round(borde_op, 2)
     df_col.loc[idx_p, "Lomo_3D_Activo"] = "1" if lomo_on else "0"
-    valores[f"3d_lomo_on_{idx_p}"] = lomo_on
+    valores[f"3d_lomo_on_{disco_id_p}"] = lomo_on
     df_col.loc[idx_p, "Lomo_3D_Pct"] = str(lomo_pct)
-    valores[f"3d_lomo_pct_{idx_p}"] = lomo_pct
+    valores[f"3d_lomo_pct_{disco_id_p}"] = lomo_pct
     df_col.loc[idx_p, "Vel_3D"] = str(vel)
-    valores[f"3d_vel_{idx_p}"] = vel
+    valores[f"3d_vel_{disco_id_p}"] = vel
     df_col.loc[idx_p, "Ang_Y_3D"] = str(ang_y)
-    valores[f"3d_ang_y_{idx_p}"] = ang_y
+    valores[f"3d_ang_y_{disco_id_p}"] = ang_y
     df_col.loc[idx_p, "Ang_X_3D"] = str(ang_x)
-    valores[f"3d_ang_x_{idx_p}"] = ang_x
+    valores[f"3d_ang_x_{disco_id_p}"] = ang_x
     df_col.loc[idx_p, "Zoom_3D"] = str(zoom)
-    valores[f"3d_zoom_{idx_p}"] = zoom
+    valores[f"3d_zoom_{disco_id_p}"] = zoom
     df_col.loc[idx_p, "Brillo_3D"] = str(brillo)
-    valores[f"3d_brillo_{idx_p}"] = brillo
+    valores[f"3d_brillo_{disco_id_p}"] = brillo
     df_col.loc[idx_p, "Giro_Ini_3D"] = "1" if giro_ini else "0"
-    valores[f"3d_giro_ini_{idx_p}"] = giro_ini
+    valores[f"3d_giro_ini_{disco_id_p}"] = giro_ini
 
     guardar_csv(df_col, ARCHIVO_COLECCION)
 
     if diferir:
-        st.session_state[f"_3d_pend_{idx_p}"] = valores
-        st.session_state[f"_3d_skip_{idx_p}"] = True
+        st.session_state[f"_3d_pend_{disco_id_p}"] = valores
+        st.session_state[f"_3d_skip_{disco_id_p}"] = True
     else:
         for _k, _v in valores.items():
             st.session_state[_k] = _v
     return True, ""
 
 
-def _guardar_payload_3d_desde_puente(idx_widget):
-    key_in = f"save3d_bridge_in_{idx_widget}"
+def _guardar_payload_3d_desde_puente(disco_id):
+    key_in = f"save3d_bridge_in_{disco_id}"
     raw = str(st.session_state.get(key_in, "") or "").strip()
     if not raw:
         return
@@ -771,7 +805,7 @@ def _guardar_payload_3d_desde_puente(idx_widget):
             ok, msg = False, str(st.session_state.pop("aviso_error"))
     except Exception as e:
         ok, msg = False, f"No se pudieron guardar los ajustes 3D: {e}"
-    st.session_state[f"save3d_status_{idx_widget}"] = {"ts": ts, "ok": bool(ok), "msg": str(msg)}
+    st.session_state[f"save3d_status_{disco_id}"] = {"ts": ts, "ok": bool(ok), "msg": str(msg)}
 
 
 def _aplicar_guardado_3d_desde_url():
@@ -781,12 +815,12 @@ def _aplicar_guardado_3d_desde_url():
     try:
         payload = json.loads(raw)
         ok, msg = _aplicar_payload_3d(payload, diferir=False)
-        idx_p = int(payload.get("idx", -1))
+        disco_id_p = str(payload.get("id", "") or "").strip()
         if ok:
             if "aviso_error" not in st.session_state:
-                st.session_state[f"3d_guardado_msg_{idx_p}"] = "Ajustes 3D y portada guardados en Google Sheets."
-            st.session_state["reabrir_ficha_idx"] = idx_p
-            st.session_state[f"fs_auto_open_{idx_p}"] = True
+                st.session_state[f"3d_guardado_msg_{disco_id_p}"] = "Ajustes 3D y portada guardados en Google Sheets."
+            st.session_state["reabrir_ficha_id"] = disco_id_p
+            st.session_state[f"fs_auto_open_{disco_id_p}"] = True
         else:
             st.session_state["aviso_error"] = msg
     except Exception as e:
@@ -972,7 +1006,7 @@ def generar_excel_coleccion(df_col, df_wish):
     )
 
     cols_3d_ocultas = {
-        "Portada", "Portada_3D_Frente", "Portada_3D_Atras", "Portada_3D_Interior",
+        "ID", "Portada", "Portada_3D_Frente", "Portada_3D_Atras", "Portada_3D_Interior",
         "Lomo_3D_Activo", "Lomo_3D_Pct", "Borde_3D_Opacidad",
         "Vel_3D", "Ang_Y_3D", "Ang_X_3D", "Zoom_3D", "Brillo_3D", "Giro_Ini_3D"
     }
@@ -1605,7 +1639,7 @@ def render_caja_3d(
     brillo=1.15,
     giro_inicial=True,
     key_suffix="",
-    disco_idx=None,
+    disco_id="",
     portada_orig_url="",
     reverso_orig_url="",
     interior_orig_url="",
@@ -1639,7 +1673,7 @@ def render_caja_3d(
     portada_orig_safe = json.dumps(str(portada_orig_url or ""))
     reverso_orig_safe = json.dumps(str(reverso_orig_url or ""))
     interior_orig_safe = json.dumps(str(interior_orig_url or ""))
-    disco_idx_val = -1 if disco_idx is None else int(disco_idx)
+    disco_id_safe = json.dumps(str(disco_id or "").strip())
 
     galeria_limpia = []
     for item in (galeria_imagenes or []):
@@ -2102,7 +2136,7 @@ def render_caja_3d(
           const coverUrl = {portada_safe};
           const backUrl = {reverso_safe};
           const interiorUrl = {interior_safe};
-          const discoIdx = {disco_idx_val};
+          const discoId = {disco_id_safe};
           const galleryItems = {galeria_safe};
           const galleryEditions = {ediciones_safe};
           let hasMoreEditions = {has_more_ed_js};
@@ -2694,7 +2728,7 @@ def render_caja_3d(
               selEdicionFs.style.display = "none";
             }}
             if (btnLoadAllEdFs) {{
-              btnLoadAllEdFs.style.display = (hasMoreEditions && discoIdx >= 0) ? "block" : "none";
+              btnLoadAllEdFs.style.display = (hasMoreEditions && discoId) ? "block" : "none";
             }}
           }}
 
@@ -2702,7 +2736,7 @@ def render_caja_3d(
             try {{
               const pWin = window.parent;
               const pDoc = pWin.document;
-              const inp = pDoc.querySelector('input[aria-label="loaded3d_bridge_' + discoIdx + '"]');
+              const inp = pDoc.querySelector('input[aria-label="loaded3d_bridge_' + discoId + '"]');
               if (!inp) return false;
               inp.focus();
               const setter = Object.getOwnPropertyDescriptor(pWin.HTMLInputElement.prototype, "value").set;
@@ -2725,7 +2759,7 @@ def render_caja_3d(
               intentos++;
               let marcador = null;
               try {{
-                marcador = window.parent.document.querySelector('.loaded3d-status[data-idx="' + discoIdx + '"]');
+                marcador = window.parent.document.querySelector('.loaded3d-status[data-id="' + discoId + '"]');
               }} catch (_) {{}}
               if (marcador && marcador.getAttribute("data-ts") === tsStr) {{
                 clearInterval(timer);
@@ -2768,12 +2802,12 @@ def render_caja_3d(
 
           if (btnLoadAllEdFs) {{
             btnLoadAllEdFs.addEventListener("click", () => {{
-              if (discoIdx < 0) return;
+              if (!discoId) return;
               const ts = Date.now();
               btnLoadAllEdFs.disabled = true;
               btnLoadAllEdFs.textContent = "⏳ Cargando otras ediciones...";
               fsStatusMsg.textContent = "Consultando Discogs y descargando imágenes...";
-              if (enviarCargaEdicionesPorPuente(JSON.stringify({{ idx: discoIdx, ts: ts }}))) {{
+              if (enviarCargaEdicionesPorPuente(JSON.stringify({{ id: discoId, ts: ts }}))) {{
                 esperarConfirmacionEdiciones(String(ts));
                 return;
               }}
@@ -2939,7 +2973,7 @@ def render_caja_3d(
             try {{
               const pWin = window.parent;
               const pDoc = pWin.document;
-              const inp = pDoc.querySelector('input[aria-label="save3d_bridge_' + discoIdx + '"]');
+              const inp = pDoc.querySelector('input[aria-label="save3d_bridge_' + discoId + '"]');
               if (!inp) return false;
               inp.focus();
               const setter = Object.getOwnPropertyDescriptor(pWin.HTMLInputElement.prototype, "value").set;
@@ -2962,7 +2996,7 @@ def render_caja_3d(
               intentos++;
               let marcador = null;
               try {{
-                marcador = window.parent.document.querySelector('.save3d-status[data-idx="' + discoIdx + '"]');
+                marcador = window.parent.document.querySelector('.save3d-status[data-id="' + discoId + '"]');
               }} catch (_) {{}}
               if (marcador && marcador.getAttribute("data-ts") === tsStr) {{
                 clearInterval(timer);
@@ -2985,12 +3019,12 @@ def render_caja_3d(
           }}
 
           btnSaveFs.addEventListener("click", async () => {{
-            if (discoIdx < 0) {{
+            if (!discoId) {{
               fsStatusMsg.textContent = "Vista previa actualizada.";
               return;
             }}
             const payload = {{
-              idx: discoIdx,
+              id: discoId,
               ts: Date.now(),
               frente_url: currentFrontRawUrl,
               atras_url: currentBackRawUrl,
@@ -3236,38 +3270,41 @@ def render_caja_3d(
     components.html(html, height=280)
 
 
-def _refrescar_dialogo(idx):
+def _refrescar_dialogo(disco_id):
     try:
         st.rerun(scope="fragment")
     except TypeError:
-        st.session_state["reabrir_ficha_idx"] = idx
+        st.session_state["reabrir_ficha_id"] = str(disco_id)
         st.rerun()
 
 
 @st.dialog("Ficha del disco", width="large")
-def mostrar_detalles(idx):
+def mostrar_detalles(disco_id):
     import streamlit.components.v1 as components
 
-    if idx not in df_col.index:
+    disco_id = str(disco_id or "").strip()
+    idx = _indice_por_id(df_col, disco_id)
+    if idx is None:
         st.warning("Este disco ya no está disponible en la colección.")
         return
 
-    orden_vis = st.session_state.get("orden_coleccion_visible") or list(df_col.index)
-    orden_vis = [int(i) for i in orden_vis if int(i) in df_col.index]
-    if idx not in orden_vis:
-        orden_vis = list(df_col.index)
-    pos_actual = orden_vis.index(idx)
+    ids_validos = set(df_col["ID"].astype(str))
+    orden_vis = st.session_state.get("orden_coleccion_visible") or list(df_col["ID"].astype(str))
+    orden_vis = [str(i) for i in orden_vis if str(i) in ids_validos]
+    if disco_id not in orden_vis:
+        orden_vis = list(df_col["ID"].astype(str))
+    pos_actual = orden_vis.index(disco_id)
     total_vis = len(orden_vis)
-    idx_prev = orden_vis[(pos_actual - 1) % total_vis] if total_vis > 1 else None
-    idx_next = orden_vis[(pos_actual + 1) % total_vis] if total_vis > 1 else None
+    id_prev = orden_vis[(pos_actual - 1) % total_vis] if total_vis > 1 else None
+    id_next = orden_vis[(pos_actual + 1) % total_vis] if total_vis > 1 else None
 
     disco = df_col.loc[idx]
 
     if total_vis > 1:
         c_prev, c_pos, c_next = st.columns([1.1, 3.8, 1.1], vertical_alignment="center")
         with c_prev:
-            if st.button("◀ Anterior", key=f"prev_album_{idx}_{pos_actual}", use_container_width=True):
-                st.session_state["reabrir_ficha_idx"] = idx_prev
+            if st.button("◀ Anterior", key=f"prev_album_{disco_id}_{pos_actual}", use_container_width=True):
+                st.session_state["reabrir_ficha_id"] = id_prev
                 st.rerun()
         with c_pos:
             st.markdown(
@@ -3277,8 +3314,8 @@ def mostrar_detalles(idx):
                 unsafe_allow_html=True,
             )
         with c_next:
-            if st.button("Siguiente ▶", key=f"next_album_{idx}_{pos_actual}", use_container_width=True):
-                st.session_state["reabrir_ficha_idx"] = idx_next
+            if st.button("Siguiente ▶", key=f"next_album_{disco_id}_{pos_actual}", use_container_width=True):
+                st.session_state["reabrir_ficha_id"] = id_next
                 st.rerun()
 
         components.html(
@@ -3287,7 +3324,7 @@ def mostrar_detalles(idx):
             (function() {{
                 const win = window.parent || window;
                 const doc = win.document;
-                const currentIdx = {int(idx)};
+                const currentId = {json.dumps(disco_id)};
 
                 function isTypingTarget(el) {{
                     if (!el) return false;
@@ -3312,7 +3349,7 @@ def mostrar_detalles(idx):
                     }}
                     try {{
                         const u = new URL(win.location.href);
-                        u.searchParams.set("nav_ficha", JSON.stringify({{ idx: currentIdx, delta: delta }}));
+                        u.searchParams.set("nav_ficha", JSON.stringify({{ id: currentId, delta: delta }}));
                         win.location.href = u.toString();
                     }} catch (_) {{}}
                 }}
@@ -3344,19 +3381,19 @@ def mostrar_detalles(idx):
 
     tab_ficha, tab_editar = st.tabs(["📄 Ficha", "✏️ Editar / Eliminar"])
 
-    key_3d_frente = f"3d_frente_url_{idx}"
-    key_3d_atras = f"3d_atras_url_{idx}"
-    key_3d_interior = f"3d_interior_url_{idx}"
-    key_3d_borde_op = f"3d_borde_op_{idx}"
-    key_3d_lomo_on = f"3d_lomo_on_{idx}"
-    key_3d_lomo_pct = f"3d_lomo_pct_{idx}"
-    key_3d_vel = f"3d_vel_{idx}"
-    key_3d_ang_y = f"3d_ang_y_{idx}"
-    key_3d_ang_x = f"3d_ang_x_{idx}"
-    key_3d_zoom = f"3d_zoom_{idx}"
-    key_3d_brillo = f"3d_brillo_{idx}"
-    key_3d_giro_ini = f"3d_giro_ini_{idx}"
-    key_3d_guardado = f"3d_guardado_msg_{idx}"
+    key_3d_frente = f"3d_frente_url_{disco_id}"
+    key_3d_atras = f"3d_atras_url_{disco_id}"
+    key_3d_interior = f"3d_interior_url_{disco_id}"
+    key_3d_borde_op = f"3d_borde_op_{disco_id}"
+    key_3d_lomo_on = f"3d_lomo_on_{disco_id}"
+    key_3d_lomo_pct = f"3d_lomo_pct_{disco_id}"
+    key_3d_vel = f"3d_vel_{disco_id}"
+    key_3d_ang_y = f"3d_ang_y_{disco_id}"
+    key_3d_ang_x = f"3d_ang_x_{disco_id}"
+    key_3d_zoom = f"3d_zoom_{disco_id}"
+    key_3d_brillo = f"3d_brillo_{disco_id}"
+    key_3d_giro_ini = f"3d_giro_ini_{disco_id}"
+    key_3d_guardado = f"3d_guardado_msg_{disco_id}"
 
     def _leer_float_col(col_name, defecto):
         try:
@@ -3378,9 +3415,9 @@ def mostrar_detalles(idx):
     brillo_csv = _leer_float_col("Brillo_3D", 1.15)
     giro_ini_csv = str(disco.get("Giro_Ini_3D", "1") or "1").strip().lower() not in ("0", "false", "no")
 
-    key_3d_pend = f"_3d_pend_{idx}"
-    key_3d_ed_pend = f"_3d_ed_pend_{idx}"
-    key_3d_skip = f"_3d_skip_{idx}"
+    key_3d_pend = f"_3d_pend_{disco_id}"
+    key_3d_ed_pend = f"_3d_ed_pend_{disco_id}"
+    key_3d_skip = f"_3d_skip_{disco_id}"
     rerun_por_guardado = bool(st.session_state.pop(key_3d_skip, False))
     if not rerun_por_guardado:
         if st.session_state.get(key_3d_pend):
@@ -3389,7 +3426,7 @@ def mostrar_detalles(idx):
         if st.session_state.get(key_3d_ed_pend):
             _ed_p = st.session_state.pop(key_3d_ed_pend)
             if _ed_p.get("todas_ed"):
-                st.session_state[f"todas_ed_{idx}"] = True
+                st.session_state[f"todas_ed_{disco_id}"] = True
 
     if key_3d_frente not in st.session_state:
         st.session_state[key_3d_frente] = frente_csv or portada_guardada
@@ -3435,20 +3472,23 @@ def mostrar_detalles(idx):
         st.session_state[key_3d_giro_ini] = giro_ini_csv
 
     def _guardar_estado_3d():
-        df_col.loc[idx, "Portada_3D_Frente"] = st.session_state.get(key_3d_frente, "")
+        idx_g = _indice_por_id(df_col, disco_id)
+        if idx_g is None:
+            return
+        df_col.loc[idx_g, "Portada_3D_Frente"] = st.session_state.get(key_3d_frente, "")
         val_atras = st.session_state.get(key_3d_atras, "")
-        df_col.loc[idx, "Portada_3D_Atras"] = val_atras if val_atras else "__NONE__"
+        df_col.loc[idx_g, "Portada_3D_Atras"] = val_atras if val_atras else "__NONE__"
         val_interior = st.session_state.get(key_3d_interior, "")
-        df_col.loc[idx, "Portada_3D_Interior"] = val_interior if val_interior else "__NONE__"
-        df_col.loc[idx, "Borde_3D_Opacidad"] = str(st.session_state.get(key_3d_borde_op, 0.28))
-        df_col.loc[idx, "Lomo_3D_Activo"] = "1" if st.session_state.get(key_3d_lomo_on, True) else "0"
-        df_col.loc[idx, "Lomo_3D_Pct"] = str(st.session_state.get(key_3d_lomo_pct, 4.3))
-        df_col.loc[idx, "Vel_3D"] = str(st.session_state.get(key_3d_vel, 1.0))
-        df_col.loc[idx, "Ang_Y_3D"] = str(st.session_state.get(key_3d_ang_y, -20.0))
-        df_col.loc[idx, "Ang_X_3D"] = str(st.session_state.get(key_3d_ang_x, 5.0))
-        df_col.loc[idx, "Zoom_3D"] = str(st.session_state.get(key_3d_zoom, 4.05))
-        df_col.loc[idx, "Brillo_3D"] = str(st.session_state.get(key_3d_brillo, 1.15))
-        df_col.loc[idx, "Giro_Ini_3D"] = "1" if st.session_state.get(key_3d_giro_ini, True) else "0"
+        df_col.loc[idx_g, "Portada_3D_Interior"] = val_interior if val_interior else "__NONE__"
+        df_col.loc[idx_g, "Borde_3D_Opacidad"] = str(st.session_state.get(key_3d_borde_op, 0.28))
+        df_col.loc[idx_g, "Lomo_3D_Activo"] = "1" if st.session_state.get(key_3d_lomo_on, True) else "0"
+        df_col.loc[idx_g, "Lomo_3D_Pct"] = str(st.session_state.get(key_3d_lomo_pct, 4.3))
+        df_col.loc[idx_g, "Vel_3D"] = str(st.session_state.get(key_3d_vel, 1.0))
+        df_col.loc[idx_g, "Ang_Y_3D"] = str(st.session_state.get(key_3d_ang_y, -20.0))
+        df_col.loc[idx_g, "Ang_X_3D"] = str(st.session_state.get(key_3d_ang_x, 5.0))
+        df_col.loc[idx_g, "Zoom_3D"] = str(st.session_state.get(key_3d_zoom, 4.05))
+        df_col.loc[idx_g, "Brillo_3D"] = str(st.session_state.get(key_3d_brillo, 1.15))
+        df_col.loc[idx_g, "Giro_Ini_3D"] = "1" if st.session_state.get(key_3d_giro_ini, True) else "0"
         guardar_csv(df_col, ARCHIVO_COLECCION)
 
     with tab_ficha:
@@ -3457,7 +3497,7 @@ def mostrar_detalles(idx):
 
         cargar_todas = st.toggle(
             "🌐 Cargar todas las ediciones de Discogs en pantalla completa",
-            key=f"todas_ed_{idx}",
+            key=f"todas_ed_{disco_id}",
         )
         ediciones_fs = construir_ediciones_galeria_3d(disco, portada_guardada, solo_guardada=not cargar_todas)
         galeria_fs = []
@@ -3465,11 +3505,11 @@ def mostrar_detalles(idx):
             for im_fs in ediciones_fs[0].get("imagenes", []):
                 galeria_fs.append({"etiqueta": im_fs["etiqueta"], "url": im_fs["url"]})
         hay_mas_ediciones_fs = not cargar_todas
-        key_3d_last_ao = f"_3d_last_ao_{idx}"
+        key_3d_last_ao = f"_3d_last_ao_{disco_id}"
         if rerun_por_guardado:
             auto_abrir_fs_ficha = bool(st.session_state.get(key_3d_last_ao, False))
         else:
-            auto_abrir_fs_ficha = bool(st.session_state.pop(f"fs_auto_open_{idx}", False))
+            auto_abrir_fs_ficha = bool(st.session_state.pop(f"fs_auto_open_{disco_id}", False))
             st.session_state[key_3d_last_ao] = auto_abrir_fs_ficha
 
         c_img, c_info = st.columns([1.25, 1.75])
@@ -3490,8 +3530,8 @@ def mostrar_detalles(idx):
                 cam_dist=float(st.session_state[key_3d_zoom]),
                 brillo=float(st.session_state[key_3d_brillo]),
                 giro_inicial=bool(st.session_state[key_3d_giro_ini]),
-                key_suffix=str(idx),
-                disco_idx=idx,
+                key_suffix=disco_id,
+                disco_id=disco_id,
                 portada_orig_url=st.session_state[key_3d_frente],
                 reverso_orig_url=st.session_state[key_3d_atras],
                 interior_orig_url=st.session_state[key_3d_interior],
@@ -3500,10 +3540,10 @@ def mostrar_detalles(idx):
                 has_more_editions=hay_mas_ediciones_fs,
                 auto_open_fs=auto_abrir_fs_ficha,
             )
-            key_bridge_in = f"save3d_bridge_in_{idx}"
-            key_ed_bridge_in = f"loaded3d_bridge_in_{idx}"
-            _est_3d = st.session_state.get(f"save3d_status_{idx}") or {}
-            _est_ed_3d = st.session_state.get(f"loaded3d_status_{idx}") or {}
+            key_bridge_in = f"save3d_bridge_in_{disco_id}"
+            key_ed_bridge_in = f"loaded3d_bridge_in_{disco_id}"
+            _est_3d = st.session_state.get(f"save3d_status_{disco_id}") or {}
+            _est_ed_3d = st.session_state.get(f"loaded3d_status_{disco_id}") or {}
             _ed_pend_data = st.session_state.get(key_3d_ed_pend) or {}
             _ed_json_payload = (
                 json.dumps(
@@ -3520,18 +3560,18 @@ def mostrar_detalles(idx):
                 "<style>"
                 f".st-key-{key_bridge_in}{{{_css_oculto}}}"
                 f".st-key-{key_ed_bridge_in}{{{_css_oculto}}}"
-                f"[data-testid=\"stElementContainer\"]:has(input[aria-label=\"save3d_bridge_{idx}\"]){{{_css_oculto}}}"
+                f"[data-testid=\"stElementContainer\"]:has(input[aria-label=\"save3d_bridge_{disco_id}\"]){{{_css_oculto}}}"
                 f".element-container:has(input[aria-label=\"save3d_bridge_{idx}\"]){{{_css_oculto}}}"
-                f"[data-testid=\"stElementContainer\"]:has(input[aria-label=\"loaded3d_bridge_{idx}\"]){{{_css_oculto}}}"
+                f"[data-testid=\"stElementContainer\"]:has(input[aria-label=\"loaded3d_bridge_{disco_id}\"]){{{_css_oculto}}}"
                 f".element-container:has(input[aria-label=\"loaded3d_bridge_{idx}\"]){{{_css_oculto}}}"
                 f"[data-testid=\"stElementContainer\"]:has(.save3d-status){{{_css_oculto}}}"
                 f".element-container:has(.save3d-status){{{_css_oculto}}}"
                 f"[data-testid=\"stElementContainer\"]:has(.loaded3d-status){{{_css_oculto}}}"
                 f".element-container:has(.loaded3d-status){{{_css_oculto}}}"
                 "</style>"
-                f"<div class=\"save3d-status\" data-idx=\"{idx}\" data-ts=\"{_html_mod.escape(str(_est_3d.get('ts', '')), quote=True)}\" "
+                f"<div class=\"save3d-status\" data-id=\"{_html_mod.escape(disco_id, quote=True)}\" data-ts=\"{_html_mod.escape(str(_est_3d.get('ts', '')), quote=True)}\" "
                 f"data-ok=\"{1 if _est_3d.get('ok') else 0}\" data-msg=\"{_html_mod.escape(str(_est_3d.get('msg', '')), quote=True)}\"></div>"
-                f"<div class=\"loaded3d-status\" data-idx=\"{idx}\" data-ts=\"{_html_mod.escape(str(_est_ed_3d.get('ts', '')), quote=True)}\" "
+                f"<div class=\"loaded3d-status\" data-id=\"{_html_mod.escape(disco_id, quote=True)}\" data-ts=\"{_html_mod.escape(str(_est_ed_3d.get('ts', '')), quote=True)}\" "
                 f"data-ok=\"{1 if _est_ed_3d.get('ok') else 0}\" data-msg=\"{_html_mod.escape(str(_est_ed_3d.get('msg', '')), quote=True)}\">{_ed_json_payload}</div>",
                 unsafe_allow_html=True,
             )
@@ -3540,25 +3580,27 @@ def mostrar_detalles(idx):
                 key=key_bridge_in,
                 label_visibility="collapsed",
                 on_change=_guardar_payload_3d_desde_puente,
-                args=(idx,),
+                args=(disco_id,),
             )
             st.text_input(
                 f"loaded3d_bridge_{idx}",
                 key=key_ed_bridge_in,
                 label_visibility="collapsed",
                 on_change=_cargar_ediciones_3d_desde_puente,
-                args=(idx,),
+                args=(disco_id,),
             )
-            if st.button("🎨 Cambiar a carátula digital", key=f"dig_fix_{idx}", use_container_width=True):
+            if st.button("🎨 Cambiar a carátula digital", key=f"dig_fix_{disco_id}", use_container_width=True):
                 nueva_portada = buscar_portada_digital(disco["Artista"], disco["Álbum"], tamano=1000)
                 if nueva_portada:
-                    df_col.loc[idx, "Portada"] = nueva_portada
-                    df_col.loc[idx, "Portada_3D_Frente"] = nueva_portada
-                    st.session_state[key_3d_frente] = nueva_portada
-                    st.session_state[f"ed_Portada_{idx}"] = nueva_portada
-                    guardar_csv(df_col, ARCHIVO_COLECCION)
-                    st.session_state[key_3d_guardado] = "Portada actualizada a carátula digital."
-                    _refrescar_dialogo(idx)
+                    idx_f = _indice_por_id(df_col, disco_id)
+                    if idx_f is not None:
+                        df_col.loc[idx_f, "Portada"] = nueva_portada
+                        df_col.loc[idx_f, "Portada_3D_Frente"] = nueva_portada
+                        st.session_state[key_3d_frente] = nueva_portada
+                        st.session_state[f"ed_Portada_{disco_id}"] = nueva_portada
+                        guardar_csv(df_col, ARCHIVO_COLECCION)
+                        st.session_state[key_3d_guardado] = "Portada actualizada a carátula digital."
+                        _refrescar_dialogo(disco_id)
                 else:
                     st.warning("No se encontró carátula digital automática para este título.")
 
@@ -3633,7 +3675,7 @@ def mostrar_detalles(idx):
             st.caption("Este disco no está enlazado a Discogs.")
 
     with tab_editar:
-        if not st.toggle("🎛️ Abrir editor (modelo 3D, datos y búsqueda de carátulas)", key=f"abrir_editor_{idx}"):
+        if not st.toggle("🎛️ Abrir editor (modelo 3D, datos y búsqueda de carátulas)", key=f"abrir_editor_{disco_id}"):
             st.caption("El editor se carga bajo demanda para que la ficha abra rápido. Actívalo para editar.")
         else:
             st.markdown("#### 🎛️ Modelo 3D: portada, trasera, interior y bordes")
@@ -3656,8 +3698,8 @@ def mostrar_detalles(idx):
                         cam_dist=float(st.session_state[key_3d_zoom]),
                         brillo=float(st.session_state[key_3d_brillo]),
                         giro_inicial=bool(st.session_state[key_3d_giro_ini]),
-                        key_suffix=f"ed_{idx}",
-                        disco_idx=idx,
+                        key_suffix=f"ed_{disco_id}",
+                        disco_id=disco_id,
                         portada_orig_url=st.session_state[key_3d_frente],
                         reverso_orig_url=st.session_state[key_3d_atras],
                         interior_orig_url=st.session_state[key_3d_interior],
@@ -3678,7 +3720,7 @@ def mostrar_detalles(idx):
                             "💿 Versión en CD (Discogs)",
                             range(len(versiones_cd)),
                             format_func=lambda k: versiones_cd[k]["etiqueta"],
-                            key=f"ver_cd_3d_{idx}",
+                            key=f"ver_cd_3d_{disco_id}",
                         )
                         imagenes_ver = obtener_imagenes_release_discogs(versiones_cd[idx_ver_sel]["id"])
 
@@ -3709,10 +3751,10 @@ def mostrar_detalles(idx):
                                     st.markdown("</div>", unsafe_allow_html=True)
                                     st.caption(op["etiqueta"])
                                     es_f = st.session_state[key_3d_frente] == op["url"]
-                                    if st.button("✅ Frente" if es_f else "Usar frente", key=f"set_f_3d_{idx}_{p_i}", use_container_width=True):
+                                    if st.button("✅ Frente" if es_f else "Usar frente", key=f"set_f_3d_{disco_id}_{p_i}", use_container_width=True):
                                         st.session_state[key_3d_frente] = op["url"]
                                         _guardar_estado_3d()
-                                        _refrescar_dialogo(idx)
+                                        _refrescar_dialogo(disco_id)
                                     if p_i < len(opciones_pool) - 1:
                                         st.divider()
 
@@ -3728,29 +3770,29 @@ def mostrar_detalles(idx):
                                     es_i = st.session_state[key_3d_interior] == op["url"]
                                     b_col1, b_col2 = st.columns(2)
                                     with b_col1:
-                                        if st.button("✅ Atrás" if es_b else "Atrás", key=f"set_b_3d_{idx}_{p_i}", use_container_width=True):
+                                        if st.button("✅ Atrás" if es_b else "Atrás", key=f"set_b_3d_{disco_id}_{p_i}", use_container_width=True):
                                             st.session_state[key_3d_atras] = op["url"]
                                             _guardar_estado_3d()
-                                            _refrescar_dialogo(idx)
+                                            _refrescar_dialogo(disco_id)
                                     with b_col2:
-                                        if st.button("✅ Interior" if es_i else "Interior", key=f"set_i_3d_{idx}_{p_i}", use_container_width=True):
+                                        if st.button("✅ Interior" if es_i else "Interior", key=f"set_i_3d_{disco_id}_{p_i}", use_container_width=True):
                                             st.session_state[key_3d_interior] = op["url"]
                                             _guardar_estado_3d()
-                                            _refrescar_dialogo(idx)
+                                            _refrescar_dialogo(disco_id)
                                     if p_i < len(opciones_pool) - 1:
                                         st.divider()
 
                         c_clr1, c_clr2 = st.columns(2)
                         with c_clr1:
-                            if st.button("🚫 Quitar trasera", key=f"clr_b_3d_{idx}", use_container_width=True):
+                            if st.button("🚫 Quitar trasera", key=f"clr_b_3d_{disco_id}", use_container_width=True):
                                 st.session_state[key_3d_atras] = ""
                                 _guardar_estado_3d()
-                                _refrescar_dialogo(idx)
+                                _refrescar_dialogo(disco_id)
                         with c_clr2:
-                            if st.button("🚫 Quitar interior", key=f"clr_i_3d_{idx}", use_container_width=True):
+                            if st.button("🚫 Quitar interior", key=f"clr_i_3d_{disco_id}", use_container_width=True):
                                 st.session_state[key_3d_interior] = ""
                                 _guardar_estado_3d()
-                                _refrescar_dialogo(idx)
+                                _refrescar_dialogo(disco_id)
 
                     st.markdown("**📐 Bordes translúcidos y lomos laterales**")
                     st.slider("Opacidad de bordes translúcidos", min_value=0.08, max_value=0.95, value=float(st.session_state[key_3d_borde_op]), step=0.02, key=key_3d_borde_op, on_change=_guardar_estado_3d)
@@ -3769,7 +3811,7 @@ def mostrar_detalles(idx):
                     with c_ax:
                         st.slider("Inclinación vertical (°)", min_value=-45.0, max_value=45.0, value=float(st.session_state[key_3d_ang_x]), step=1.0, key=key_3d_ang_x, on_change=_guardar_estado_3d)
                     st.slider("Distancia de cámara (zoom)", min_value=2.5, max_value=7.0, value=float(st.session_state[key_3d_zoom]), step=0.05, key=key_3d_zoom, on_change=_guardar_estado_3d)
-                    if st.button("↺ Restablecer ajustes 3D", key=f"rst_3d_{idx}", use_container_width=True):
+                    if st.button("↺ Restablecer ajustes 3D", key=f"rst_3d_{disco_id}", use_container_width=True):
                         st.session_state[key_3d_borde_op] = 0.28
                         st.session_state[key_3d_vel] = 1.0
                         st.session_state[key_3d_ang_y] = -20.0
@@ -3784,9 +3826,9 @@ def mostrar_detalles(idx):
 
             st.divider()
             st.markdown("#### 🖼️ Buscar y elegir carátula")
-            key_q_portada = f"q_portada_{idx}"
-            key_res_portada = f"res_portada_{idx}"
-            key_ed_portada = f"ed_Portada_{idx}"
+            key_q_portada = f"q_portada_{disco_id}"
+            key_res_portada = f"res_portada_{disco_id}"
+            key_ed_portada = f"ed_Portada_{disco_id}"
             if key_ed_portada not in st.session_state:
                 st.session_state[key_ed_portada] = "" if pd.isna(disco["Portada"]) else str(disco["Portada"])
 
@@ -3800,7 +3842,7 @@ def mostrar_detalles(idx):
             with c_btn_p:
                 st.write("")
                 st.write("")
-                if st.button("🔍 Buscar imágenes", key=f"btn_busq_portada_{idx}", use_container_width=True):
+                if st.button("🔍 Buscar imágenes", key=f"btn_busq_portada_{disco_id}", use_container_width=True):
                     with st.spinner("Buscando carátulas..."):
                         _disparar_busqueda_portada()
 
@@ -3815,41 +3857,45 @@ def mostrar_detalles(idx):
                             st.image(cand["url"], use_container_width=True)
                             st.caption(cand["etiqueta"])
                             es_actual = st.session_state.get(key_ed_portada, "") == cand["url"]
-                            if st.button("✅ Elegida" if es_actual else "Elegir", key=f"sel_cand_{idx}_{i_img}", use_container_width=True):
-                                df_col.loc[idx, "Portada"] = cand["url"]
-                                df_col.loc[idx, "Portada_3D_Frente"] = cand["url"]
-                                guardar_csv(df_col, ARCHIVO_COLECCION)
-                                st.session_state[key_ed_portada] = cand["url"]
-                                st.session_state[key_3d_frente] = cand["url"]
-                                st.session_state[key_3d_guardado] = f"Carátula actualizada ({cand['etiqueta']})."
-                                _refrescar_dialogo(idx)
+                            if st.button("✅ Elegida" if es_actual else "Elegir", key=f"sel_cand_{disco_id}_{i_img}", use_container_width=True):
+                                idx_c = _indice_por_id(df_col, disco_id)
+                                if idx_c is not None:
+                                    df_col.loc[idx_c, "Portada"] = cand["url"]
+                                    df_col.loc[idx_c, "Portada_3D_Frente"] = cand["url"]
+                                    guardar_csv(df_col, ARCHIVO_COLECCION)
+                                    st.session_state[key_ed_portada] = cand["url"]
+                                    st.session_state[key_3d_frente] = cand["url"]
+                                    st.session_state[key_3d_guardado] = f"Carátula actualizada ({cand['etiqueta']})."
+                                    _refrescar_dialogo(disco_id)
 
             st.divider()
-            with st.form(f"form_editar_{idx}"):
+            with st.form(f"form_editar_{disco_id}"):
                 nuevos = {}
                 for col in EDITABLES:
                     actual = "" if pd.isna(disco[col]) else str(disco[col])
                     nombre = col.replace("_", " ")
                     if col in COLS_ESTADO:
                         opciones = ESTADOS if actual in ESTADOS else ESTADOS + [actual]
-                        nuevos[col] = st.selectbox(nombre, opciones, index=opciones.index(actual), key=f"ed_{col}_{idx}")
+                        nuevos[col] = st.selectbox(nombre, opciones, index=opciones.index(actual), key=f"ed_{col}_{disco_id}")
                     elif col == "Portada":
                         nuevos[col] = st.text_input(nombre, key=key_ed_portada)
                     elif col == "Mi_Matriz":
-                        nuevos[col] = st.text_area("Mi matriz / SID / IFPI", actual, key=f"ed_{col}_{idx}", height=80)
+                        nuevos[col] = st.text_area("Mi matriz / SID / IFPI", actual, key=f"ed_{col}_{disco_id}", height=80)
                     else:
-                        nuevos[col] = st.text_input(nombre, actual, key=f"ed_{col}_{idx}")
+                        nuevos[col] = st.text_input(nombre, actual, key=f"ed_{col}_{disco_id}")
                 if st.form_submit_button("💾 Guardar cambios"):
-                    for col, valor in nuevos.items():
-                        df_col.loc[idx, col] = a_numero(valor) if col in COLS_NUMERICAS else valor
-                    guardar_csv(df_col, ARCHIVO_COLECCION)
+                    idx_e = _indice_por_id(df_col, disco_id)
+                    if idx_e is not None:
+                        for col, valor in nuevos.items():
+                            df_col.loc[idx_e, col] = a_numero(valor) if col in COLS_NUMERICAS else valor
+                        guardar_csv(df_col, ARCHIVO_COLECCION)
                     st.session_state.pop(key_res_portada, None)
                     st.session_state.pop(key_ed_portada, None)
                     st.session_state[key_3d_guardado] = "Cambios guardados."
             st.markdown("**Zona de peligro**")
-            confirmar = st.checkbox("Confirmar eliminación", key=f"conf_{idx}")
-            if st.button("🗑️ Eliminar disco", key=f"del_{idx}", disabled=not confirmar):
-                guardar_csv(df_col.drop(idx).reset_index(drop=True), ARCHIVO_COLECCION)
+            confirmar = st.checkbox("Confirmar eliminación", key=f"conf_{disco_id}")
+            if st.button("🗑️ Eliminar disco", key=f"del_{disco_id}", disabled=not confirmar):
+                guardar_csv(df_col[df_col["ID"].astype(str) != disco_id].reset_index(drop=True), ARCHIVO_COLECCION)
                 st.session_state["aviso"] = "Disco eliminado."
                 st.rerun()
 
@@ -4313,12 +4359,13 @@ def pagina_coleccion():
         return
 
     filtrado = aplicar_filtros_y_orden(df_col, {"Artista": "Artista", "Año": "Año", "Formato": "Formato"}, "col", incluir_canciones=True, incluir_valor=True)
-    st.session_state["orden_coleccion_visible"] = [int(i) for i in filtrado.index]
+    st.session_state["orden_coleccion_visible"] = [str(x) for x in filtrado["ID"]]
     st.caption(f"Mostrando {len(filtrado)} de {len(df_col)} discos · Haz clic en la portada o en «Ver detalles»")
     cols_por_fila = 4
     for inicio in range(0, len(filtrado), cols_por_fila):
         columnas = st.columns(cols_por_fila)
-        for offset, (idx, row) in enumerate(filtrado.iloc[inicio:inicio + cols_por_fila].iterrows()):
+        for offset, (_, row) in enumerate(filtrado.iloc[inicio:inicio + cols_por_fila].iterrows()):
+            disco_id_row = str(row["ID"])
             with columnas[offset]:
                 if row["Portada"]:
                     st.image(row["Portada"], use_container_width=True)
@@ -4326,13 +4373,13 @@ def pagina_coleccion():
                     st.info("💿 Sin portada")
                 st.markdown(f"**{row['Álbum']}**")
                 st.caption(f"{row['Artista']} | {row['Formato']}")
-                if st.button("🎵 Ver detalles", key=f"det_{idx}", use_container_width=True):
-                    mostrar_detalles(idx)
+                if st.button("🎵 Ver detalles", key=f"det_{disco_id_row}", use_container_width=True):
+                    mostrar_detalles(disco_id_row)
     _activar_clic_en_portadas()
-    if "reabrir_ficha_idx" in st.session_state:
-        idx_reabrir = st.session_state.pop("reabrir_ficha_idx")
-        if idx_reabrir in df_col.index:
-            mostrar_detalles(idx_reabrir)
+    if "reabrir_ficha_id" in st.session_state:
+        id_reabrir = st.session_state.pop("reabrir_ficha_id")
+        if _indice_por_id(df_col, id_reabrir) is not None:
+            mostrar_detalles(id_reabrir)
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
@@ -4394,9 +4441,9 @@ def _ir_a_buscar_desde_wish(artista, album, formato):
     st.session_state.pop("idx_elegido_buscar", None)
 
 
-def _mover_wish_a_coleccion(idx, row):
+def _mover_wish_a_coleccion(wish_id, row):
     d_id = str(row.get("Discogs_ID", "") or "").strip()
-    sin_fila = df_wish.drop(idx).reset_index(drop=True)
+    sin_fila = df_wish[df_wish["ID"].astype(str) != str(wish_id)].reset_index(drop=True)
     if d_id in set(df_col["Discogs_ID"]):
         guardar_csv(sin_fila, ARCHIVO_WISHLIST)
         st.session_state["aviso"] = "Ya tenías esa edición en tu colección; la quité de la wishlist."
@@ -4431,7 +4478,8 @@ def pagina_wishlist():
             filtrado = aplicar_filtros_y_orden(df_wish, {"Artista": "Artista", "Año": "Año_Lanzamiento", "Formato": "Formato_Deseado"}, "wish", incluir_canciones=True)
             precargar_portadas([(r.get("Artista", ""), r.get("Álbum", "")) for _, r in filtrado.iterrows() if not str(r.get("Portada", "") or "").strip()])
             columnas = st.columns(4)
-            for i, (idx, row) in enumerate(filtrado.iterrows()):
+            for i, (_, row) in enumerate(filtrado.iterrows()):
+                wish_id_row = str(row["ID"])
                 with columnas[i % 4]:
                     portada_guardada = str(row.get("Portada", "") or "").strip()
                     portada_w = portada_guardada or buscar_portada_digital(row.get("Artista", ""), row.get("Álbum", ""))
@@ -4447,12 +4495,12 @@ def pagina_wishlist():
                         st.caption(f"Formato: {row['Formato_Deseado']}")
                     d_id_w = str(row.get("Discogs_ID", "") or "").strip()
                     if d_id_w:
-                        if st.button("✅ Ya lo tengo", key=f"mov_wish_{idx}", use_container_width=True):
-                            _mover_wish_a_coleccion(idx, row)
+                        if st.button("✅ Ya lo tengo", key=f"mov_wish_{wish_id_row}", use_container_width=True):
+                            _mover_wish_a_coleccion(wish_id_row, row)
                     else:
-                        st.button("✅ Ya lo tengo", key=f"mov_wish_{idx}", use_container_width=True, on_click=_ir_a_buscar_desde_wish, args=(row.get("Artista", ""), row.get("Álbum", ""), row.get("Formato_Deseado", "")))
-                    if st.button("🗑️ Quitar", key=f"del_wish_{idx}", use_container_width=True):
-                        guardar_csv(df_wish.drop(idx).reset_index(drop=True), ARCHIVO_WISHLIST)
+                        st.button("✅ Ya lo tengo", key=f"mov_wish_{wish_id_row}", use_container_width=True, on_click=_ir_a_buscar_desde_wish, args=(row.get("Artista", ""), row.get("Álbum", ""), row.get("Formato_Deseado", "")))
+                    if st.button("🗑️ Quitar", key=f"del_wish_{wish_id_row}", use_container_width=True):
+                        guardar_csv(df_wish[df_wish["ID"].astype(str) != wish_id_row].reset_index(drop=True), ARCHIVO_WISHLIST)
                         st.session_state["aviso"] = "Álbum eliminado de la Wishlist."
                         st.rerun()
                     st.divider()
